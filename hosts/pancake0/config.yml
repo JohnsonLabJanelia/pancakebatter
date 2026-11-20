@@ -836,6 +836,7 @@ kernel_tuning:
     vm.dirty_background_bytes: 67108864
     vm.dirty_bytes: 536870912
     vm.compaction_proactiveness: 0
+    vm.watermark_scale_factor: 200
   transparent_hugepage:
     enabled: madvise
     defrag: madvise
