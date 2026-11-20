@@ -532,15 +532,25 @@ def check_storage_errors(host: Host, since: str, now: str, previous: dict, acks:
     findings = []
     if not ok:
         findings.append(Finding("storage_errors", "warn", f"could not read the kernel log: {' '.join(lines)[:120]}"))
+    by_serial = {v["serial"]: c for c, v in controllers.items() if v.get("serial")}
     for key, entry in sorted(carried.items()):
-        ctrl = controller_of(entry.get("device", key))
-        if only is not None and ctrl not in only:
+        # The key is the drive's serial; its controller today is found by serial, never by the stored nvmeN,
+        # which the kernel reassigns (on 2026-11-20 Data1's old "nvme1" was the OS drive).
+        ctrl = by_serial.get(key) or (key if key in controllers else None)
+        absent = ctrl is None and bool(controllers)   # no controller list (sysfs unreadable) proves nothing
+        if only is not None and (ctrl is None or ctrl not in only):
             continue
         kinds = ", ".join(f"{n} {k}" for k, n in sorted(entry["kinds"].items()))
+        ack = f"./rig_health_check.py --state-dir DIR --acknowledge-drive {key}"
+        if absent:
+            findings.append(Finding("storage_errors", "info",
+                                    f"SN {key} (not present; was {entry.get('device')}): {kinds} from {entry.get('first')} "
+                                    f"to {entry.get('last')}; the drive is gone, so this no longer alerts (clear it with {ack})",
+                                    sum(entry["kinds"].values())))
+            continue
         findings.append(Finding("storage_errors", "crit",
-                                f"{drive_label(ctrl, controllers)}: {kinds} since {entry.get('first')} "
-                                f"(stays crit until ./rig_health_check.py --state-dir DIR --acknowledge-drive {key})",
-                                sum(entry["kinds"].values())))
+                                f"{drive_label(ctrl, controllers) if ctrl else f'SN {key}'}: {kinds} since {entry.get('first')} "
+                                f"(stays crit until {ack})", sum(entry["kinds"].values())))
     return findings or [Finding("storage_errors", "ok", f"no kernel storage errors since {since}")]
 
 

@@ -119,6 +119,31 @@ class StorageErrorTests(unittest.TestCase):
         self.assertEqual([x.level for x in f], ["ok"])
         self.assertEqual(memo3["storage_errors"], {})
 
+    def test_a_removed_drive_is_named_by_serial_and_no_longer_alerts(self):
+        # 2026-11-20: Data1 (serial ...1297, logged as nvme1) was removed on 11-12; nvme1 is now the OS drive.
+        now = {"nvme0": dict(DRIVES["nvme0"]),
+               "nvme1": {"model": "Sabrent SB-RKT4P-8TB", "serial": "48816072200222", "firmware_rev": "x", "namespaces": ["nvme1n1"]}}
+        previous = {"storage": {"storage_errors": {"48804572201297": {
+            "device": "nvme1", "kinds": {"critical medium error": 1028, "nvme I/O error": 1028},
+            "first": "2026-10-18T23:29:19", "last": "2026-10-19T00:27:16"}}}}
+        memo = {}
+        f = rhc.check_storage_errors(StorageHost("", drives=now), "x", "2026-11-20T13:00:00", previous, {}, memo)
+        self.assertEqual([(x.level, x.value) for x in f], [("info", 2056)])
+        self.assertTrue(f[0].message.startswith("SN 48804572201297 (not present; was nvme1): 1028 critical medium error"))
+        self.assertNotIn("48816072200222", f[0].message)
+        self.assertIn("--acknowledge-drive 48804572201297", f[0].message)
+        self.assertIn("48804572201297", memo["storage_errors"])      # kept until acknowledged, just not alerting
+        # the pre-recording gate judges only the target's drive, matched by serial, not by the stale nvmeN
+        gate = rhc.check_storage_errors(StorageHost("", drives=now), "x", "t", previous, {}, {}, only={"nvme1"})
+        self.assertEqual([x.level for x in gate], ["ok"])
+
+    def test_without_a_controller_list_an_unmatched_drive_stays_critical(self):
+        previous = {"storage": {"storage_errors": {"48804572201297": {
+            "device": "nvme1", "kinds": {"nvme I/O error": 3}, "first": "a", "last": "b"}}}}
+        f = rhc.check_storage_errors(StorageHost("", drives={}), "x", "t", previous, {}, {})
+        self.assertEqual([x.level for x in f], ["crit"])
+        self.assertTrue(f[0].message.startswith("SN 48804572201297: 3 nvme I/O error"))
+
     def test_unreadable_journal_warns(self):
         host = StorageHost()
         host.commands = {("journalctl", "-k"): (1, "", "Failed to parse timestamp")}
