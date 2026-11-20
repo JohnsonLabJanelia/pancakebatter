@@ -86,6 +86,7 @@ THRESHOLDS = {  # degrees C unless noted; override with --threshold name=value
     "uptime_warn_days": 28, "uptime_crit_days": 32,  # the chiplet counter fault appeared after 32.64 days
     "clock_stale_s": 15,                      # clock_watch status older than this: the sampler has stopped
     "preflight_clock_window_s": 60,           # --preflight: refuse if any CPU's clock was bad this recently
+    "allocstall_warn": 1,                     # direct-reclaim stalls since the last run while Orange runs: warn
 }
 NTP_SERVER = "pool.ntp.org"
 HWMON = Path("/sys/class/hwmon")
@@ -788,8 +789,53 @@ def check_uptime(host: Host, th: dict) -> list[Finding]:
     return [Finding("uptime", level, message, round(days, 2))]
 
 
-def check_acquisition(host: Host) -> list[Finding]:
-    pids = rcn.orange_pids(host)
+def vmstat_counters(host: Host) -> dict[str, int]:
+    """allocstall (summed over zones), pgscan_direct and compact_stall from /proc/vmstat."""
+    out = {"allocstall": 0, "pgscan_direct": 0, "compact_stall": 0}
+    for line in (host.read("/proc/vmstat") or "").splitlines():
+        name, _, value = line.partition(" ")
+        if not value.strip().isdigit():
+            continue
+        if name.startswith("allocstall_"):
+            out["allocstall"] += int(value)
+        elif name in ("pgscan_direct", "compact_stall"):
+            out[name] = int(value)
+    return out
+
+
+def mem_free_mb(host: Host) -> int | None:
+    for line in (host.read("/proc/meminfo") or "").splitlines():
+        if line.startswith("MemFree:"):
+            return int(line.split()[1]) // 1024
+    return None
+
+
+def check_memory_pressure(host: Host, th: dict, previous: dict, memo: dict, orange_running: bool) -> list[Finding]:
+    """Direct-reclaim (allocation) stalls since the last run. They hit whichever thread allocates when free memory
+    is at the low watermark, so a stall while Orange runs is a warning (a record start allocates its buffers);
+    stalls with Orange stopped (e.g. a transfer starting) are info. Reads /proc/vmstat, /proc/meminfo and one sysctl,
+    all lock-free counter reads; not /proc/zoneinfo, which takes each zone's lock while it prints."""
+    now = vmstat_counters(host)
+    memo["memory"] = now
+    before = (previous.get("storage") or {}).get("memory") or {}
+    wsf = (host.read("/proc/sys/vm/watermark_scale_factor") or "").strip() or "?"
+    where = f"MemFree {mem_free_mb(host)} MB (watermark_scale_factor {wsf})"
+    if "allocstall" not in before or now["allocstall"] < before["allocstall"]:
+        return [Finding("memory_pressure", "info", f"{now['allocstall']} allocation stalls since boot (no previous run "
+                                                   f"to compare); {where}", now["allocstall"])]
+    stalls = now["allocstall"] - before["allocstall"]
+    scanned = now["pgscan_direct"] - before.get("pgscan_direct", now["pgscan_direct"])
+    if stalls == 0:
+        return [Finding("memory_pressure", "ok", f"no allocation stalls since the last run; {where}", 0)]
+    running = orange_running
+    level = "warn" if running and stalls >= th["allocstall_warn"] else "info"
+    return [Finding("memory_pressure", level,
+                    f"{stalls} allocation stalls since the last run ({scanned} pages direct-scanned), Orange "
+                    f"{'running' if running else 'not running'}; {where} (docs/kernel_tuning.md)", stalls)]
+
+
+def check_acquisition(host: Host, pids: list[int] | None = None) -> list[Finding]:
+    pids = rcn.orange_pids(host) if pids is None else pids
     return [Finding("acquisition", "info", f"Orange running (pids {pids})" if pids else "Orange not running", pids)]
 
 
@@ -920,7 +966,9 @@ def run_checks(host: Host, config: dict, th: dict, since: str, with_gpu: bool, w
     findings += check_nvme_smart(host, th, datetime.now().timestamp(), previous, acks, memo)
     findings += check_nvme_firmware(host, config, controllers)
     findings += check_recording_transfer(config)
-    findings += check_acquisition(host)
+    pids = rcn.orange_pids(host)
+    findings += check_memory_pressure(host, th, previous or {}, memo, bool(pids))
+    findings += check_acquisition(host, pids)
     return findings
 
 

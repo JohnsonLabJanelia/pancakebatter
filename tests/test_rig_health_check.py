@@ -382,6 +382,45 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(len(sweep), 64 - 13)
 
 
+class MemoryPressureTests(unittest.TestCase):
+    TH = dict(rhc.THRESHOLDS)
+
+    def host(self, allocstall_normal, allocstall_movable, pgscan_direct=0):
+        return FakeHost(files={
+            "/proc/vmstat": (f"nr_free_pages 1446000\nallocstall_dma 0\nallocstall_normal {allocstall_normal}\n"
+                             f"allocstall_movable {allocstall_movable}\npgscan_direct {pgscan_direct}\ncompact_stall 1\n"),
+            "/proc/meminfo": "MemTotal:       263731336 kB\nMemFree:         5789696 kB\n",
+            "/proc/sys/vm/watermark_scale_factor": "10\n",
+        })
+
+    def test_counters_sum_every_zone_and_go_into_the_state(self):
+        memo = {}
+        f = rhc.check_memory_pressure(self.host(1582, 1687, 209337), self.TH, {}, memo, False)[0]
+        self.assertEqual(memo["memory"], {"allocstall": 3269, "pgscan_direct": 209337, "compact_stall": 1})
+        self.assertEqual((f.level, f.value), ("info", 3269))
+        self.assertIn("no previous run", f.message)
+        self.assertIn("MemFree 5654 MB (watermark_scale_factor 10)", f.message)
+
+    def test_no_new_stalls_is_ok(self):
+        previous = {"storage": {"memory": {"allocstall": 3269, "pgscan_direct": 209337}}}
+        f = rhc.check_memory_pressure(self.host(1582, 1687, 209337), self.TH, previous, {}, True)[0]
+        self.assertEqual((f.level, f.value), ("ok", 0))
+
+    def test_stalls_with_orange_stopped_are_info_and_with_orange_running_warn(self):
+        previous = {"storage": {"memory": {"allocstall": 3269, "pgscan_direct": 209337}}}
+        idle = rhc.check_memory_pressure(self.host(1600, 1700, 210000), self.TH, previous, {}, False)[0]
+        self.assertEqual((idle.level, idle.value), ("info", 31))
+        self.assertIn("663 pages direct-scanned), Orange not running", idle.message)
+        busy = rhc.check_memory_pressure(self.host(1600, 1700, 210000), self.TH, previous, {}, True)[0]
+        self.assertEqual((busy.level, busy.value), ("warn", 31))
+        self.assertIn("Orange running", busy.message)
+
+    def test_a_counter_that_went_down_means_a_reboot_not_negative_stalls(self):
+        previous = {"storage": {"memory": {"allocstall": 99999}}}
+        f = rhc.check_memory_pressure(self.host(5, 5), self.TH, previous, {}, False)[0]
+        self.assertEqual((f.level, f.value), ("info", 10))
+
+
 class StateTests(unittest.TestCase):
     def test_levels_by_check_keeps_the_worst_and_transitions_ignore_info(self):
         findings = [rhc.Finding("a", "ok", ""), rhc.Finding("a", "warn", ""), rhc.Finding("b", "info", ""), rhc.Finding("c", "crit", "")]
