@@ -100,6 +100,9 @@
     "media_stack": {
       "$ref": "#/$defs/mediaStack"
     },
+    "imaging_configurations": {
+      "$ref": "#/$defs/imagingConfigurations"
+    },
     "room_orientation": {
       "$ref": "#/$defs/roomOrientation"
     }
@@ -1702,6 +1705,357 @@
             "unknown"
           ],
           "description": "Horizontal side of the canvas the projector body sits toward."
+        },
+        "evidence": {
+          "type": "object",
+          "required": [
+            "note",
+            "declared_by",
+            "declared_at"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "declared_by": {
+              "type": "string",
+              "minLength": 1
+            },
+            "declared_at": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            }
+          },
+          "description": "Who declared this field group, when, and on what evidence (menu wording, photo, measurement, document)."
+        }
+      }
+    },
+    "imagingConfigurations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference_face",
+        "seats",
+        "configurations",
+        "allowed_arena_assignments",
+        "evidence"
+      ],
+      "description": "Optional; needs media_stack. Which support, seat and screen the rig can be built with, as geometric heights above one reference face. Physical except evidence. z_eff is the consumer's, named by formula id. rigs/README.md#imaging-configurations.",
+      "properties": {
+        "reference_face": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "top_of_layer",
+            "refocus_tolerance_mm",
+            "evidence"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]+$"
+            },
+            "top_of_layer": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]+$",
+              "description": "The media_stack layer whose top face this is."
+            },
+            "refocus_tolerance_mm": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "const": "unknown"
+                }
+              ],
+              "description": "A screen-height change within this needs no refocus or new geometric calibration."
+            },
+            "evidence": {
+              "type": "object",
+              "required": [
+                "note",
+                "declared_by",
+                "declared_at"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "note": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "declared_by": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "declared_at": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                }
+              },
+              "description": "Who declared this field group, when, and on what evidence (menu wording, photo, measurement, document)."
+            }
+          }
+        },
+        "seats": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seat_type",
+              "height_above_reference_mm",
+              "max_body_diameter_mm",
+              "max_footprint_diameter_mm",
+              "evidence"
+            ],
+            "properties": {
+              "seat_type": {
+                "enum": [
+                  "winglet_hang",
+                  "flat_rest"
+                ],
+                "description": "How a dish sits here; hardware_library dish parts list the types they fit (fits_seats)."
+              },
+              "height_above_reference_mm": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "const": "unknown"
+                  }
+                ],
+                "description": "Geometric height of the seat above reference_face."
+              },
+              "max_body_diameter_mm": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "const": "unknown"
+                  }
+                ],
+                "description": "Largest dish body that fits (e.g. the holder bore); checked against the dish part's dimensions.outer_diameter."
+              },
+              "max_footprint_diameter_mm": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "const": "unknown"
+                  }
+                ],
+                "description": "Largest whole-part footprint, winglets included (e.g. set by the arena pitch)."
+              },
+              "evidence": {
+                "type": "object",
+                "required": [
+                  "note",
+                  "declared_by",
+                  "declared_at"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "declared_by": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "declared_at": {
+                    "type": "string",
+                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                  }
+                },
+                "description": "Who declared this field group, when, and on what evidence (menu wording, photo, measurement, document)."
+              }
+            }
+          }
+        },
+        "configurations": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seat",
+              "support_layers",
+              "screen",
+              "under_screen_layers",
+              "layers_from",
+              "dish_seat_types",
+              "placement_tolerance_mm",
+              "z_eff_formula",
+              "evidence"
+            ],
+            "properties": {
+              "seat": {
+                "type": "string",
+                "pattern": "^[a-z0-9_]+$",
+                "description": "A seats id."
+              },
+              "support_layers": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]+$"
+                    },
+                    "part_id": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)+$"
+                    }
+                  }
+                },
+                "description": "The physical support parts present, bottom first; part_id when hardware_library has the part."
+              },
+              "screen": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "carried_by",
+                  "layer_id",
+                  "height_above_reference_mm"
+                ],
+                "properties": {
+                  "carried_by": {
+                    "enum": [
+                      "rig_layer",
+                      "dish"
+                    ]
+                  },
+                  "layer_id": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[a-z0-9_]+$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The media_stack film layer when carried_by is rig_layer; null when the dish carries it."
+                  },
+                  "height_above_reference_mm": {
+                    "oneOf": [
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      {
+                        "const": "unknown"
+                      }
+                    ],
+                    "description": "Geometric height of the screen's fish-side face above reference_face; a nominal when the dish carries the screen (the dish's own must be within refocus_tolerance_mm)."
+                  }
+                }
+              },
+              "under_screen_layers": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_]+$"
+                },
+                "description": "media_stack layer ids between projector and screen, projector side first."
+              },
+              "layers_from": {
+                "oneOf": [
+                  {
+                    "const": "media_stack"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "media_stack when the configuration's full stack is media_stack; null when the layers above the screen come from the dish part and the session."
+              },
+              "dish_seat_types": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "enum": [
+                    "winglet_hang",
+                    "flat_rest"
+                  ]
+                }
+              },
+              "placement_tolerance_mm": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "const": "unknown"
+                  }
+                ],
+                "description": "Allowed lateral offset of a dish from its arena outline."
+              },
+              "z_eff_formula": {
+                "enum": [
+                  "paraxial_flat_layers_v1"
+                ],
+                "description": "rigs/README.md#imaging-configurations."
+              },
+              "evidence": {
+                "type": "object",
+                "required": [
+                  "note",
+                  "declared_by",
+                  "declared_at"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "declared_by": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "declared_at": {
+                    "type": "string",
+                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                  }
+                },
+                "description": "Who declared this field group, when, and on what evidence (menu wording, photo, measurement, document)."
+              }
+            }
+          }
+        },
+        "allowed_arena_assignments": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]+$"
+            }
+          },
+          "description": "Every physically possible arena -> configuration map; each names every media_stack arena."
         },
         "evidence": {
           "type": "object",

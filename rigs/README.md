@@ -307,6 +307,86 @@ Layers, arena overrides, assumptions, `support` (except its evidence) and the no
 physical, so changing them needs a revision bump. The assumed eye height counts too, because it feeds a derived value.
 `evidence`, `refractive_index_source` and `derived` do not.
 
+## Imaging configurations
+
+`imaging_configurations` (optional; needs `media_stack`) says which ways the rig can be built: which
+support holds the dishes, where they sit, and which part carries the screen (the surface the image
+forms on). Heights are geometric, in mm above one **reference face**. Nothing here is a z_eff: the
+consumer (Citrus at START) computes that, by the formula a configuration names.
+
+```yaml
+imaging_configurations:
+  reference_face:
+    id: shelf_base_top           # lowercase id
+    top_of_layer: shelf          # the media_stack layer (before the film) whose top face this is
+    refocus_tolerance_mm: 0.3    # a screen-height change within this needs no refocus or new geometric calibration
+    evidence: {note, declared_by, declared_at}
+  seats:                         # what the support offers
+    holder_top: {seat_type: winglet_hang, height_above_reference_mm: 8.19,
+                 max_body_diameter_mm: 92, max_footprint_diameter_mm: unknown, evidence: {...}}
+    base_top:   {seat_type: flat_rest, height_above_reference_mm: 0,
+                 max_body_diameter_mm: unknown, max_footprint_diameter_mm: 110, evidence: {...}}
+  configurations:
+    gel_cup_holder:
+      seat: holder_top
+      support_layers: [{id: shelf_base, part_id: mount.fish_imaging.imaging_shelf_base}, {id: gasket}, ...]
+      screen: {carried_by: rig_layer, layer_id: film, height_above_reference_mm: 0.06}
+      under_screen_layers: [shelf, water_under_film]   # media_stack ids, projector side first
+      layers_from: media_stack     # media_stack is this configuration's stack
+      dish_seat_types: [winglet_hang]
+      placement_tolerance_mm: 1
+      z_eff_formula: paraxial_flat_layers_v1
+      evidence: {...}
+    frosted_dish_on_base:
+      seat: base_top
+      screen: {carried_by: dish, layer_id: null, height_above_reference_mm: 0}
+      layers_from: null            # the layers above the screen come from the dish part and the session
+      ...
+  allowed_arena_assignments:       # every physically possible arena -> configuration map
+    - {arena_1: gel_cup_holder, arena_2: gel_cup_holder, ...}
+  evidence: {...}
+```
+
+- `seat_type` is `winglet_hang` (the dish hangs by its winglets) or `flat_rest` (the dish rests on
+  its underside). hardware_library dish parts list the types they fit in `fits_seats`; a
+  configuration accepts any dish whose `fits_seats` meets its `dish_seat_types` and whose footprint
+  fits the seat: `dimensions.outer_diameter` ≤ `max_body_diameter_mm`, and the whole part (winglets
+  included, `dimensions.winglet_tip_radius` × 2) ≤ `max_footprint_diameter_mm`. A new dish needs no
+  rig-file edit. `dish_seat_types` must include its own seat's type.
+- `support_layers` are the physical support parts present, bottom first, with `part_id` where
+  hardware_library has the part. They are not optical layers: the light crosses only
+  `under_screen_layers`.
+- `screen.carried_by: rig_layer`: the screen is the media_stack film (`layer_id`), and
+  `height_above_reference_mm` must equal the media_stack layers from the reference face's layer up
+  to and including the film (`rigconfig.py` checks this when they are known). `layers_from` is
+  `media_stack`.
+- `screen.carried_by: dish`: the dish part's `screen_face` carries it, `layer_id` and `layers_from`
+  are null, and `height_above_reference_mm` is a **nominal**: the dish's own screen height (its seat
+  height, plus its base thickness when `screen_face.face` is `top`) must be within
+  `refocus_tolerance_mm` of it, which the consumer checks per dish. For a `flat_rest` seat the
+  nominal may not be below the seat.
+- `placement_tolerance_mm` is how far a dish may sit from its arena outline laterally. On omnifin0,
+  more than this in `frosted_dish_on_base` means Citrus refuses START (Jeremy, 2026-12-01).
+- `allowed_arena_assignments` lists every per-arena combination that can physically be built; each
+  names every `media_stack` arena. A session's assignment must be one of them.
+
+**`paraxial_flat_layers_v1`.** z_eff = n_eye × Σ tᵢ/nᵢ + e, over the layers between the screen's
+fish-side face and the floor of the fish's water, with e the eye height in the fish's water (index
+n_eye). That is the rule behind `media_stack.derived.*.eye_to_film_paraxial_mm`. The layer list is
+built from the rig and the dish part, so that every reader builds the same one:
+
+- Screen on a rig layer (`gel_cup_holder`): the water gap, then the dish base. The base thickness
+  and index come from the dish part (`dimensions.base_thickness`, `optics.refractive_index`). The
+  gap is **derived**, not listed: (seat height − screen height) − the dish's seat-to-floor drop − the
+  base. On omnifin0 that is (8.19 − 0.06) − 0 − base, the same 8.13 as
+  `media_stack.support.holder_top_above_film_mm`.
+- Screen on the dish, `screen_face.face: underside`: the dish base only (thickness and index from the
+  part).
+- Screen on the dish, `screen_face.face: top` (the fish-side face, the dish floor): no layers;
+  z_eff = e.
+
+Everything in `imaging_configurations` except evidence is physical: a change needs a revision bump.
+
 ## Room orientation
 
 Optional `room_orientation` says which way the canvas axes point in the room, in the operator's
@@ -321,8 +401,8 @@ except `evidence`.
 `rig_geometry_revision` is bumped whenever a physical field changes, including
 `unknown` → declared, since a recording pins what was declared. The physical fields are
 everything in `projection_paths.*` and `cameras.*` except `evidence`, `mount_notes` and
-`derived`, plus `rig_id` and, when present, `media_stack` (see Media stack) and `room_orientation`
-(except its evidence). That includes the optional `nominal_geometry`, so editing a
+`derived`, plus `rig_id` and, when present, `media_stack` (see Media stack), `imaging_configurations`
+(see Imaging configurations) and `room_orientation` (except their evidence). That includes the optional `nominal_geometry`, so editing a
 nominal height bumps the revision even though nothing consumes it yet. Free text
 (description, provenance, evidence, notes) does not bump.
 

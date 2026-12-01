@@ -470,6 +470,7 @@ def media_stack(**kw):
 def with_stack(stack):
     doc = copy.deepcopy(next(iter(RIGS.values())))
     doc["media_stack"] = stack
+    doc.pop("imaging_configurations", None)   # it names the real stack's layers and arenas
     return doc
 
 
@@ -623,3 +624,100 @@ class MediaStackSupportTests(unittest.TestCase):
         d = with_stack(supported_stack())
         d["media_stack"]["support"]["evidence"] = {**SUPPORT_EVIDENCE, "note": "edited"}
         self.assertEqual(rc.physical_digest(d), base)
+
+
+
+
+def with_imaging(mutate=None):
+    doc = copy.deepcopy(RIGS["omnifin0"])
+    if mutate:
+        mutate(doc["imaging_configurations"])
+    return doc
+
+
+class ImagingConfigurationTests(unittest.TestCase):
+    def test_omnifin0_declares_both_configurations_and_keeps_its_stack(self):
+        doc = RIGS["omnifin0"]
+        self.assertEqual(rc.validate(doc), [])
+        ic = doc["imaging_configurations"]
+        self.assertEqual(sorted(ic["configurations"]), ["frosted_dish_on_base", "gel_cup_holder"])
+        # The old datum is the new seat minus the new screen height: no silent 0.06 mm change.
+        gel = ic["configurations"]["gel_cup_holder"]
+        seat = ic["seats"][gel["seat"]]["height_above_reference_mm"]
+        self.assertAlmostEqual(seat - gel["screen"]["height_above_reference_mm"],
+                               doc["media_stack"]["support"]["holder_top_above_film_mm"], places=6)
+
+    def test_screen_height_must_match_the_layers_up_to_the_film(self):
+        doc = with_imaging(lambda ic: ic["configurations"]["gel_cup_holder"]["screen"]
+                           .update(height_above_reference_mm=0.1))
+        self.assertTrue(any("sum to 0.06" in e for e in rc.validate(doc)), rc.validate(doc))
+        doc = with_imaging(lambda ic: ic["configurations"]["gel_cup_holder"]["screen"]
+                           .update(height_above_reference_mm="unknown"))
+        self.assertEqual(rc.validate(doc), [])
+
+    def test_bad_references_and_values_are_refused(self):
+        cfg = lambda ic: ic["configurations"]["gel_cup_holder"]
+        fro = lambda ic: ic["configurations"]["frosted_dish_on_base"]
+        for mutate, needle in (
+            (lambda ic: cfg(ic).update(seat="rim"), ".seat: one of"),
+            (lambda ic: cfg(ic).update(dish_seat_types=["flat_rest"]), "must include its seat's type"),
+            (lambda ic: cfg(ic).update(dish_seat_types=["clamp"]), "dish_seat_types: a non-empty list"),
+            (lambda ic: cfg(ic).update(under_screen_layers=["water_under_film", "shelf"]), "in stack order"),
+            (lambda ic: cfg(ic).update(under_screen_layers=["dish_base"]), "before the film"),
+            (lambda ic: cfg(ic)["screen"].update(layer_id="shelf"), "the media_stack film layer"),
+            (lambda ic: cfg(ic).update(layers_from=None), "layers_from: media_stack when"),
+            (lambda ic: cfg(ic)["screen"].update(carried_by="gel"), "carried_by: one of"),
+            (lambda ic: fro(ic)["screen"].update(layer_id="film"), "null when the dish"),
+            (lambda ic: fro(ic).update(layers_from="media_stack"), "layers_from: null when"),
+            (lambda ic: cfg(ic).update(z_eff_formula="hung_dish_paraxial"), "z_eff_formula: one of"),
+            (lambda ic: cfg(ic).update(placement_tolerance_mm=-1), "placement_tolerance_mm"),
+            (lambda ic: cfg(ic)["support_layers"].append({"id": "felt", "colour": "black"}), "support_layers"),
+            (lambda ic: cfg(ic)["support_layers"][0].update(part_id="not a part"), "part_id"),
+            (lambda ic: cfg(ic).pop("evidence"), "required keys"),
+            (lambda ic: ic["seats"]["holder_top"].update(seat_type="clip"), "seat_type: one of"),
+            (lambda ic: ic["seats"]["base_top"].update(max_footprint_diameter_mm=-5), "max_footprint_diameter_mm"),
+            (lambda ic: ic["reference_face"].update(top_of_layer="dish_water"), "top_of_layer"),
+            (lambda ic: ic["reference_face"].update(refocus_tolerance_mm="small"), "refocus_tolerance_mm"),
+            (lambda ic: ic["allowed_arena_assignments"][0].pop("arena_4"), "must name every media_stack arena"),
+            (lambda ic: ic["allowed_arena_assignments"][0].update(arena_1="mixed"), "unknown configurations"),
+            (lambda ic: ic["allowed_arena_assignments"].append(dict(ic["allowed_arena_assignments"][0])), "duplicate"),
+            (lambda ic: ic.update(default_assignment=0), "required keys"),
+            (lambda ic: ic.pop("evidence"), "required keys"),
+        ):
+            with self.subTest(needle=needle):
+                errs = rc.validate(with_imaging(mutate))
+                self.assertTrue(any(needle in e for e in errs), errs)
+
+    def test_a_flat_rest_screen_may_not_sit_below_its_seat(self):
+        def lift(ic):
+            ic["seats"]["base_top"]["height_above_reference_mm"] = 1.0
+        errs = rc.validate(with_imaging(lift))
+        self.assertTrue(any("below its seat height" in e for e in errs), errs)
+
+        def top_face(ic):   # a top-face screen sits a base thickness above the seat: allowed
+            ic["configurations"]["frosted_dish_on_base"]["screen"]["height_above_reference_mm"] = 3.0
+        self.assertEqual(rc.validate(with_imaging(top_face)), [])
+
+    def test_needs_a_media_stack(self):
+        doc = copy.deepcopy(RIGS["omnifin0"])
+        del doc["media_stack"]
+        self.assertTrue(any("needs media_stack" in e for e in rc.validate(doc)))
+
+    def test_physical_except_evidence(self):
+        base = rc.physical_digest(RIGS["omnifin0"])
+        doc = with_imaging(lambda ic: ic["evidence"].update(note="edited"))
+        doc["imaging_configurations"]["seats"]["holder_top"]["evidence"]["note"] = "edited"
+        self.assertEqual(rc.physical_digest(doc), base)
+        for mutate in (lambda ic: ic["seats"]["holder_top"].update(height_above_reference_mm=8.2),
+                       lambda ic: ic["configurations"]["frosted_dish_on_base"].update(placement_tolerance_mm=3),
+                       lambda ic: ic["allowed_arena_assignments"].pop()):
+            self.assertNotEqual(rc.physical_digest(with_imaging(mutate)), base)
+        # Not part of the orientation attestation.
+        self.assertEqual(rc.orientation_digest(with_imaging(lambda ic: ic["seats"]["holder_top"]
+                                                              .update(height_above_reference_mm=8.2))),
+                         rc.orientation_digest(RIGS["omnifin0"]))
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("jsonschema"), "jsonschema not installed")
+    def test_json_schema_accepts_it(self):
+        import jsonschema
+        hostconfig.schema_validator(jsonschema, SCHEMA).validate(RIGS["omnifin0"])

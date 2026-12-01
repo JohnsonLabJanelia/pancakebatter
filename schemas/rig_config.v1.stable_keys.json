@@ -3,7 +3,7 @@
     "name": "rig_config",
     "version": 1
   },
-  "description": "Key paths in rigs/<rig_id>/rig.yml (installed as /etc/pancakebatter/rigs/<rig_id>.yml) other programs may rely on. Same rules as system_config.v1.stable_keys.json: '*' fans out over map values; additive changes stay in version 1; renaming or removing a key, or changing a derived rule, bumps schema.version. Every key here exists in every rig document; any physical value may be the string 'unknown', which a consumer must treat as undeclared, never as a default. Free text (description, mount_notes, evidence) is for people and may change. Optional keys (media_stack, room_orientation, projector picture settings, projection nominal_geometry, display_mode, stimulus_render_rate_hz, input_source, picture_mode) are listed under optional_keys and exist only in rigs that declare them.",
+  "description": "Key paths in rigs/<rig_id>/rig.yml (installed as /etc/pancakebatter/rigs/<rig_id>.yml) other programs may rely on. Same rules as system_config.v1.stable_keys.json: '*' fans out over map values; additive changes stay in version 1; renaming or removing a key, or changing a derived rule, bumps schema.version. Every key here exists in every rig document; any physical value may be the string 'unknown', which a consumer must treat as undeclared, never as a default. Free text (description, mount_notes, evidence) is for people and may change. Optional keys (media_stack, imaging_configurations, room_orientation, projector picture settings, projection nominal_geometry, display_mode, stimulus_render_rate_hz, input_source, picture_mode) are listed under optional_keys and exist only in rigs that declare them.",
   "keys": [
     "schema.name",
     "schema.version",
@@ -79,11 +79,31 @@
     "projection_paths.*.projector_operation.high_altitude",
     "projection_paths.*.projector_operation.hdmi_edid",
     "projection_paths.*.projector_operation.hdmi_equalizer",
-    "projection_paths.*.projector_operation.firmware"
+    "projection_paths.*.projector_operation.firmware",
+    "imaging_configurations.reference_face.id",
+    "imaging_configurations.reference_face.top_of_layer",
+    "imaging_configurations.reference_face.refocus_tolerance_mm",
+    "imaging_configurations.seats.*.seat_type",
+    "imaging_configurations.seats.*.height_above_reference_mm",
+    "imaging_configurations.seats.*.max_body_diameter_mm",
+    "imaging_configurations.seats.*.max_footprint_diameter_mm",
+    "imaging_configurations.configurations.*.seat",
+    "imaging_configurations.configurations.*.support_layers.*.id",
+    "imaging_configurations.configurations.*.support_layers.*.part_id",
+    "imaging_configurations.configurations.*.screen.carried_by",
+    "imaging_configurations.configurations.*.screen.layer_id",
+    "imaging_configurations.configurations.*.screen.height_above_reference_mm",
+    "imaging_configurations.configurations.*.under_screen_layers",
+    "imaging_configurations.configurations.*.layers_from",
+    "imaging_configurations.configurations.*.dish_seat_types",
+    "imaging_configurations.configurations.*.placement_tolerance_mm",
+    "imaging_configurations.configurations.*.z_eff_formula",
+    "imaging_configurations.allowed_arena_assignments"
   ],
   "optional_sections": [
     "media_stack",
-    "room_orientation"
+    "room_orientation",
+    "imaging_configurations"
   ],
   "optional_keys": [
     "media_stack.air_between_film_and_fish",
@@ -133,6 +153,25 @@
     "projection_paths.*.projector_operation.high_altitude",
     "projection_paths.*.projector_operation.hdmi_edid",
     "projection_paths.*.projector_operation.hdmi_equalizer",
-    "projection_paths.*.projector_operation.firmware"
+    "projection_paths.*.projector_operation.firmware",
+    "imaging_configurations.reference_face.id",
+    "imaging_configurations.reference_face.top_of_layer",
+    "imaging_configurations.reference_face.refocus_tolerance_mm",
+    "imaging_configurations.seats.*.seat_type",
+    "imaging_configurations.seats.*.height_above_reference_mm",
+    "imaging_configurations.seats.*.max_body_diameter_mm",
+    "imaging_configurations.seats.*.max_footprint_diameter_mm",
+    "imaging_configurations.configurations.*.seat",
+    "imaging_configurations.configurations.*.support_layers.*.id",
+    "imaging_configurations.configurations.*.support_layers.*.part_id",
+    "imaging_configurations.configurations.*.screen.carried_by",
+    "imaging_configurations.configurations.*.screen.layer_id",
+    "imaging_configurations.configurations.*.screen.height_above_reference_mm",
+    "imaging_configurations.configurations.*.under_screen_layers",
+    "imaging_configurations.configurations.*.layers_from",
+    "imaging_configurations.configurations.*.dish_seat_types",
+    "imaging_configurations.configurations.*.placement_tolerance_mm",
+    "imaging_configurations.configurations.*.z_eff_formula",
+    "imaging_configurations.allowed_arena_assignments"
   ]
 }

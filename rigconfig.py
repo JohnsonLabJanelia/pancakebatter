@@ -132,6 +132,23 @@ SUPPORT_HEIGHTS = ("holder_top_above_film_mm", "dish_floor_above_film_mm")
 SUPPORT_PHYSICAL = SUPPORT_HEIGHTS + ("fill_layer",)
 SUPPORT_KEYS = SUPPORT_PHYSICAL + ("evidence",)
 SUM_TOLERANCE_MM = 0.0005
+# Optional imaging_configurations (README "Imaging configurations"): which support, seat and screen a
+# rig can be built with, measured from one reference face. Geometric heights only; z_eff is the
+# consumer's, named here by formula id. Needs media_stack (its layer and arena ids).
+IMAGING_KEYS = ("reference_face", "seats", "configurations", "allowed_arena_assignments", "evidence")
+REFERENCE_PHYSICAL = ("id", "top_of_layer", "refocus_tolerance_mm")
+REFERENCE_KEYS = REFERENCE_PHYSICAL + ("evidence",)
+SEAT_TYPES = ("winglet_hang", "flat_rest")
+SEAT_PHYSICAL = ("seat_type", "height_above_reference_mm", "max_body_diameter_mm", "max_footprint_diameter_mm")
+SEAT_KEYS = SEAT_PHYSICAL + ("evidence",)
+SCREEN_CARRIERS = ("rig_layer", "dish")
+SCREEN_KEYS = ("carried_by", "layer_id", "height_above_reference_mm")
+SUPPORT_LAYER_KEYS = ("id", "part_id")
+LAYER_SOURCES = ("media_stack", None)
+Z_EFF_FORMULAS = ("paraxial_flat_layers_v1",)
+CONFIG_PHYSICAL = ("seat", "support_layers", "screen", "under_screen_layers", "layers_from", "dish_seat_types",
+                   "placement_tolerance_mm", "z_eff_formula")
+CONFIG_KEYS = CONFIG_PHYSICAL + ("evidence",)
 LAYER_ID = re.compile(r"^[a-z0-9_]+$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -279,6 +296,18 @@ def physical_fields(doc: dict[str, Any]) -> dict[str, Any]:
         }} if "media_stack" in doc else {}),
         **({"room_orientation": {k: doc["room_orientation"][k] for k in ROOM_KEYS[:3]}}
            if "room_orientation" in doc else {}),
+        **({"imaging_configurations": imaging_physical(doc["imaging_configurations"])}
+           if "imaging_configurations" in doc else {}),
+    }
+
+
+def imaging_physical(ic: dict[str, Any]) -> dict[str, Any]:
+    """imaging_configurations without its evidence: everything else is physical."""
+    return {
+        "reference_face": {k: ic["reference_face"][k] for k in REFERENCE_PHYSICAL},
+        "seats": {sid: {k: seat[k] for k in SEAT_PHYSICAL} for sid, seat in ic["seats"].items()},
+        "configurations": {cid: {k: c[k] for k in CONFIG_PHYSICAL} for cid, c in ic["configurations"].items()},
+        "allowed_arena_assignments": ic["allowed_arena_assignments"],
     }
 
 
@@ -561,6 +590,148 @@ def _media_stack_errors(stack: Any) -> list[str]:
     return errs
 
 
+def _imaging_errors(doc: dict[str, Any]) -> list[str]:
+    where = "imaging_configurations"
+    ic = doc["imaging_configurations"]
+    if not isinstance(ic, dict):
+        return [f"{where}: not a mapping"]
+    stack = doc.get("media_stack")
+    if not isinstance(stack, dict) or not isinstance(stack.get("layers"), list):
+        return [f"{where}: needs media_stack (its layer and arena ids)"]
+    if set(ic) != set(IMAGING_KEYS):
+        return [f"{where}: required keys {list(IMAGING_KEYS)}, no others"]
+    layers = [x for x in stack["layers"] if isinstance(x, dict)]
+    ids = [x.get("id") for x in layers]
+    film = next((i for i, x in enumerate(layers) if x.get("medium") == "film"), None)
+    errs: list[str] = []
+
+    ref = ic["reference_face"]
+    rw = f"{where}.reference_face"
+    if not isinstance(ref, dict) or set(ref) != set(REFERENCE_KEYS):
+        errs.append(f"{rw}: required keys {list(REFERENCE_KEYS)}, no others")
+        ref = {}
+    else:
+        if not (isinstance(ref["id"], str) and LAYER_ID.match(ref["id"])):
+            errs.append(f"{rw}.id: lowercase [a-z0-9_]+ required")
+        if ref["top_of_layer"] not in ids[:film]:
+            errs.append(f"{rw}.top_of_layer: a media_stack layer id before the film ({ids[:film]})")
+        if not _number_or_unknown(ref["refocus_tolerance_mm"], 0):
+            errs.append(f"{rw}.refocus_tolerance_mm: number >= 0 or unknown")
+        errs += _evidence_errors(rw, ref["evidence"])
+
+    seats = ic["seats"]
+    if not isinstance(seats, dict) or not seats:
+        errs.append(f"{where}.seats: at least one seat")
+        seats = {}
+    for sid, seat in seats.items():
+        sw = f"{where}.seats.{sid}"
+        if not isinstance(seat, dict) or set(seat) != set(SEAT_KEYS):
+            errs.append(f"{sw}: required keys {list(SEAT_KEYS)}, no others")
+            continue
+        if seat["seat_type"] not in SEAT_TYPES:
+            errs.append(f"{sw}.seat_type: one of {SEAT_TYPES}")
+        for k in SEAT_PHYSICAL[1:]:
+            if not _number_or_unknown(seat[k], 0):
+                errs.append(f"{sw}.{k}: number >= 0 or unknown")
+        errs += _evidence_errors(sw, seat["evidence"])
+
+    configs = ic["configurations"]
+    if not isinstance(configs, dict) or not configs:
+        errs.append(f"{where}.configurations: at least one configuration")
+        configs = {}
+    for cid, c in configs.items():
+        cw = f"{where}.configurations.{cid}"
+        if not (isinstance(cid, str) and LAYER_ID.match(cid)):
+            errs.append(f"{cw}: id must be lowercase [a-z0-9_]+")
+        if not isinstance(c, dict) or set(c) != set(CONFIG_KEYS):
+            errs.append(f"{cw}: required keys {list(CONFIG_KEYS)}, no others")
+            continue
+        seat = seats.get(c["seat"])
+        if not isinstance(seat, dict):
+            errs.append(f"{cw}.seat: one of {sorted(seats)}")
+        sl = c["support_layers"]
+        if not (isinstance(sl, list) and sl and all(isinstance(x, dict) and set(x) <= set(SUPPORT_LAYER_KEYS)
+                                                    and "id" in x for x in sl)):
+            errs.append(f"{cw}.support_layers: a non-empty list of {{id, part_id?}}")
+        else:
+            for i, x in enumerate(sl):
+                if not (isinstance(x["id"], str) and LAYER_ID.match(x["id"])):
+                    errs.append(f"{cw}.support_layers[{i}].id: lowercase [a-z0-9_]+ required")
+                errs += _layer_value_errors(f"{cw}.support_layers[{i}]", x)
+        under = c["under_screen_layers"]
+        if not (isinstance(under, list) and all(u in ids[:film] for u in under)
+                and under == [i for i in ids[:film] if i in under]):
+            errs.append(f"{cw}.under_screen_layers: media_stack layer ids before the film, in stack order")
+        if not (isinstance(c["dish_seat_types"], list) and c["dish_seat_types"]
+                and all(t in SEAT_TYPES for t in c["dish_seat_types"])):
+            errs.append(f"{cw}.dish_seat_types: a non-empty list from {SEAT_TYPES}")
+        elif isinstance(seat, dict) and seat.get("seat_type") not in c["dish_seat_types"]:
+            errs.append(f"{cw}.dish_seat_types: must include its seat's type {seat.get('seat_type')!r}")
+        if not _number_or_unknown(c["placement_tolerance_mm"], 0):
+            errs.append(f"{cw}.placement_tolerance_mm: number >= 0 or unknown")
+        if c["z_eff_formula"] not in Z_EFF_FORMULAS:
+            errs.append(f"{cw}.z_eff_formula: one of {Z_EFF_FORMULAS}")
+        if c["layers_from"] not in LAYER_SOURCES:
+            errs.append(f"{cw}.layers_from: media_stack or null")
+        errs += _evidence_errors(cw, c["evidence"])
+        errs += _screen_errors(cw, c, layers, ids, film, ref, seat)
+
+    arenas = sorted(stack.get("arenas") or {})
+    aa = ic["allowed_arena_assignments"]
+    if not (isinstance(aa, list) and aa and all(isinstance(x, dict) for x in aa)):
+        errs.append(f"{where}.allowed_arena_assignments: a non-empty list of arena -> configuration maps")
+    else:
+        for i, assign in enumerate(aa):
+            aw = f"{where}.allowed_arena_assignments[{i}]"
+            if sorted(assign) != arenas:
+                errs.append(f"{aw}: must name every media_stack arena {arenas}")
+            bad = sorted({v for v in assign.values() if v not in configs}, key=str)
+            if bad:
+                errs.append(f"{aw}: unknown configurations {bad}")
+        if len({json.dumps(x, sort_keys=True) for x in aa}) != len(aa):
+            errs.append(f"{where}.allowed_arena_assignments: duplicate entries")
+    return errs + _evidence_errors(where, ic["evidence"])
+
+
+def _screen_errors(cw: str, c: dict[str, Any], layers: list[dict[str, Any]], ids: list[Any], film: int | None,
+                   ref: dict[str, Any], seat: Any) -> list[str]:
+    sc = c["screen"]
+    sw = f"{cw}.screen"
+    if not isinstance(sc, dict) or set(sc) != set(SCREEN_KEYS):
+        return [f"{sw}: required keys {list(SCREEN_KEYS)}, no others"]
+    errs = []
+    h = sc["height_above_reference_mm"]
+    if not _number_or_unknown(h, 0):
+        errs.append(f"{sw}.height_above_reference_mm: number >= 0 or unknown")
+    if sc["carried_by"] == "rig_layer":
+        if film is None or sc["layer_id"] != ids[film]:
+            errs.append(f"{sw}.layer_id: the media_stack film layer when carried_by is rig_layer")
+        if c["layers_from"] != "media_stack":
+            errs.append(f"{cw}.layers_from: media_stack when the screen is a rig layer")
+        top = ref.get("top_of_layer")
+        if not errs and top in ids and _number_or_unknown(h, 0) and h != UNKNOWN:
+            # The screen's fish-side face: every layer above the reference face, up to and including the film.
+            t = [x["thickness_mm"] for x in layers[ids.index(top) + 1:film + 1]]
+            if UNKNOWN not in t and abs(sum(t) - h) > SUM_TOLERANCE_MM:
+                errs.append(f"{sw}.height_above_reference_mm: {h}, but the media_stack layers from "
+                            f"{top} up to the film's top sum to {round(sum(t), 3)}")
+    elif sc["carried_by"] == "dish":
+        if sc["layer_id"] is not None:
+            errs.append(f"{sw}.layer_id: null when the dish carries the screen")
+        if c["layers_from"] is not None:
+            errs.append(f"{cw}.layers_from: null when the dish carries the screen")
+        # A nominal: the dish's own screen height (seat height + its screen face's offset, from the part)
+        # must be within reference_face.refocus_tolerance_mm of it, which the consumer checks per dish.
+        seat_h = seat.get("height_above_reference_mm") if isinstance(seat, dict) else UNKNOWN
+        if (isinstance(seat, dict) and seat.get("seat_type") == "flat_rest" and _number_or_unknown(h, 0)
+                and UNKNOWN not in (h, seat_h) and h < seat_h - SUM_TOLERANCE_MM):
+            errs.append(f"{sw}.height_above_reference_mm: {h} is below its seat height {seat_h}; a dish resting "
+                        f"flat carries its screen at or above the seat")
+    else:
+        errs.append(f"{sw}.carried_by: one of {SCREEN_CARRIERS}")
+    return errs
+
+
 def _support_errors(stack: dict[str, Any], arenas: dict[str, Any], structure_ok: bool) -> list[str]:
     where = "media_stack.support"
     sup = stack["support"]
@@ -673,6 +844,8 @@ def validate(doc: Any) -> list[str]:
         errs += _media_stack_errors(doc["media_stack"])
     if "room_orientation" in doc:
         errs += _room_orientation_errors(doc["room_orientation"])
+    if "imaging_configurations" in doc:
+        errs += _imaging_errors(doc)
     if errs:
         return errs
 
