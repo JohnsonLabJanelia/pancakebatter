@@ -1,0 +1,19 @@
+# hardware_library parts omnifin0's consumers read (rules in rigs/README.md "Parts"). Installed with
+# rig.yml to /etc/pancakebatter/parts/omnifin0/ by install_host_config.sh. The installed set is these
+# dishes plus every part_id rig.yml names (the film, the shelf base, the holder plate).
+schema:
+  name: rig_parts
+  version: 1
+rig_id: omnifin0
+hardware_library_commit: bdc5fa69d6627b7635b51936125337009cf12627   # main, PR #17 merge (fits_seats, screen_face)
+dish_parts:
+  - tank.fish_imaging.palm1
+  - tank.fish_imaging.palm2
+  - tank.fish_imaging.palm3
+evidence:
+  note: >-
+    Installed copy, not a checkout (Jeremy, 2026-12-01): consumers (Citrus at START) read dish and support
+    parts from here at one pinned, merged commit. palm1-3 are the built dishes; palm4 is being redesigned
+    and is not a part yet.
+  declared_by: Jeremy, via pancake-batter
+  declared_at: "2026-12-01"

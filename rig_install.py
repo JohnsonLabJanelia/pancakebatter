@@ -5,6 +5,7 @@ exists) is validated, then installed root-owned 0644 as
 
     /etc/pancakebatter/rigs/<rig_id>.yml          (+ <rig_id>.yml.source sidecar)
     /etc/pancakebatter/rigs/<rig_id>.events.yml   (when the rig has an events ledger)
+    /etc/pancakebatter/parts/<rig_id>/            (when the rig pins hardware_library parts; rig_parts.py)
 
 Installed rig files the host no longer binds are removed, so a missing file means "not driven by this
 host", never "use a default". Consumers resolve $PANCAKEBATTER_RIG_CONFIG > the installed file and pin
@@ -25,6 +26,7 @@ from typing import Any
 
 import yaml
 
+import rig_parts
 import rigconfig
 
 REPO = Path(__file__).resolve().parent
@@ -67,9 +69,12 @@ def plan(host: str, host_cfg: dict[str, Any], repo: Path = REPO, allow_dirty: bo
             errs += [f"events.yml: {m}" for level, m in
                      rig_events.findings(yaml.safe_load(events.read_text()), rid, doc, check_files=False)
                      if level == "fail"]
+        parts, parts_errs = plan_parts(rid, doc, src.parent / "parts.yml", host_cfg)
+        errors += [f"rig {rid}: {e}" for e in parts_errs]
+        errs += parts_errs
         if not errs:
             items.append({"rig_id": rid, "source": src, "events": events if events.is_file() else None,
-                          "rig_geometry_revision": doc["rig_geometry_revision"]})
+                          "rig_geometry_revision": doc["rig_geometry_revision"], "parts": parts})
         dirty = _git(repo, "status", "--porcelain", "--", str(src.parent))
         if dirty is None and not allow_dirty:
             errors.append(f"rig {rid}: cannot read git status of {src.parent}, so cannot pin a commit (or --allow-dirty)")
@@ -80,7 +85,23 @@ def plan(host: str, host_cfg: dict[str, Any], repo: Path = REPO, allow_dirty: bo
     return items, errors
 
 
-def sidecar(item: dict, installed: Path, events_installed: Path | None, commit: str, dirty: bool) -> str:
+def plan_parts(rid: str, doc: dict[str, Any], manifest_path: Path, host_cfg: dict[str, Any]) -> tuple[dict | None, list[str]]:
+    """The rig's hardware_library parts (rigs/<rig_id>/parts.yml), or None when it pins none."""
+    if not manifest_path.is_file():
+        return None, []
+    clone = ((host_cfg.get("paths") or {}).get("hardware_library_clone"))
+    if not clone:
+        return None, [f"{manifest_path.name} pins parts but the host config has no paths.hardware_library_clone"]
+    raw = manifest_path.read_bytes()
+    manifest = yaml.safe_load(raw)
+    files, errs = rig_parts.resolve(rid, doc, manifest, Path(clone))
+    return {"manifest_path": manifest_path, "manifest_bytes": raw, "clone": Path(clone),
+            "commit": (manifest or {}).get("hardware_library_commit") if isinstance(manifest, dict) else None,
+            "files": files}, errs
+
+
+def sidecar(item: dict, installed: Path, events_installed: Path | None, commit: str, dirty: bool,
+            parts_sidecar: Path | None = None) -> str:
     lines = [f"source: {item['source']}",
              f"commit: {commit}{' (uncommitted changes)' if dirty else ''}",
              f"installed: {dt.datetime.now().astimezone().isoformat(timespec='seconds')}",
@@ -88,6 +109,9 @@ def sidecar(item: dict, installed: Path, events_installed: Path | None, commit: 
              f"rig_geometry_revision: {item['rig_geometry_revision']}"]
     if events_installed is not None:
         lines += [f"events_source: {item['events']}", f"events_sha256: {_sha256(events_installed)}"]
+    if parts_sidecar is not None:
+        lines += [f"parts_sidecar: {parts_sidecar}", f"parts_sidecar_sha256: {_sha256(parts_sidecar)}",
+                  f"hardware_library_commit: {item['parts']['commit']}"]
     lines += attestation_lines(installed, events_installed)
     return "\n".join(lines) + "\n"
 
@@ -115,8 +139,10 @@ def _install_file(src: Path, dest: Path) -> None:
     os.replace(tmp, dest)
 
 
-def install(items: list[dict], dest_dir: Path = DEST_DIR, repo: Path = REPO) -> list[str]:
-    """Install each planned rig file with its sidecar; remove rig files no longer bound. Returns log lines."""
+def install(items: list[dict], dest_dir: Path = DEST_DIR, repo: Path = REPO,
+            parts_dir: Path = rig_parts.DEST_DIR) -> list[str]:
+    """Install each planned rig file with its sidecar and parts; remove rig files and parts no longer
+    bound. Returns log lines."""
     dest_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
     commit = _git(repo, "rev-parse", "HEAD") or "unknown"
     log = []
@@ -130,8 +156,15 @@ def install(items: list[dict], dest_dir: Path = DEST_DIR, repo: Path = REPO) -> 
             events_dest = dest_dir / f"{rid}.events.yml"
             _install_file(item["events"], events_dest)
         dirty = bool(_git(repo, "status", "--porcelain", "--", str(item["source"].parent)))
+        parts_side = None
+        if item.get("parts") is not None:
+            p = item["parts"]
+            text = rig_parts.sidecar_text(rid, p["manifest_path"], p["manifest_bytes"], p["commit"], p["clone"],
+                                          p["files"], commit)
+            parts_side = rig_parts.install(rid, p["files"], text, parts_dir) / rig_parts.SIDECAR
+            log.append(f"installed {parts_side.parent} ({len(p['files'])} parts @ hardware_library {p['commit'][:12]})")
         side = dest.with_name(dest.name + ".source")
-        side.write_text(sidecar(item, dest, events_dest, commit, dirty))
+        side.write_text(sidecar(item, dest, events_dest, commit, dirty, parts_side))
         os.chmod(side, 0o644)
         keep |= {dest.name, side.name} | ({events_dest.name} if events_dest else set())
         log.append(f"installed {dest} (revision {item['rig_geometry_revision']}"
@@ -140,14 +173,22 @@ def install(items: list[dict], dest_dir: Path = DEST_DIR, repo: Path = REPO) -> 
         if stale.name not in keep and (stale.name.endswith(".yml") or stale.name.endswith(".yml.source")):
             stale.unlink()
             log.append(f"removed {stale} (not bound by this host)")
+    with_parts = [item["rig_id"] for item in items if item.get("parts") is not None]
+    log += [f"removed {d} (no parts pinned for it)" for d in rig_parts.remove_unbound(with_parts, parts_dir)]
     return log
 
 
-def check(host_cfg: dict[str, Any], dest_dir: Path = DEST_DIR, repo: Path = REPO) -> list[str]:
-    """Differences between the installed rig files and the checkout; [] when everything matches."""
+def check(host_cfg: dict[str, Any], dest_dir: Path = DEST_DIR, repo: Path = REPO,
+          parts_dir: Path = rig_parts.DEST_DIR) -> list[str]:
+    """Differences between the installed rig files and parts and the checkout; [] when everything matches."""
     problems = []
     for rid in bound_rigs(host_cfg):
         src = repo / "rigs" / rid / "rig.yml"
+        if src.is_file() and (src.parent / "parts.yml").is_file():
+            parts, errs = plan_parts(rid, yaml.safe_load(src.read_text()), src.parent / "parts.yml", host_cfg)
+            problems += [f"rig {rid} parts: {e}" for e in errs] or rig_parts.check(rid, parts["files"], parts_dir)
+        elif (parts_dir / rid).is_dir():
+            problems.append(f"{parts_dir / rid} installed but rigs/{rid}/parts.yml is gone")
         pairs = [(src, dest_dir / f"{rid}.yml"), (src.parent / "events.yml", dest_dir / f"{rid}.events.yml")]
         for a, b in pairs:
             if not a.is_file() and not b.is_file():

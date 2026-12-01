@@ -9,6 +9,7 @@ import yaml
 
 import rig_events
 import rig_install as ri
+import rig_parts
 import rigconfig
 
 REPO = Path(__file__).resolve().parent.parent
@@ -16,15 +17,23 @@ HOST_CONFIGS = {p.parent.name: yaml.safe_load(p.read_text()) for p in sorted((RE
 BOUND = {h: c for h, c in HOST_CONFIGS.items() if c.get("rigs")}
 
 
+def fake_resolve(rig_id, doc, manifest, clone):
+    """rig_parts.resolve without a hardware_library clone: one stand-in file per pinned part."""
+    ids = list(dict.fromkeys(manifest["dish_parts"] + rig_parts.rig_part_ids(doc)))
+    return {pid: {"path": f"parts/custom/{pid}/part.yml", "data": f"part_id: {pid}\n".encode()} for pid in ids}, []
+
+
 class PlanTests(unittest.TestCase):
     def test_every_bound_host_plans_cleanly(self):
         self.assertTrue(BOUND)
         for host, cfg in BOUND.items():
-            with self.subTest(host=host), mock.patch.object(ri, "_git", return_value=""):
+            with self.subTest(host=host), mock.patch.object(ri, "_git", return_value=""), \
+                    mock.patch.object(rig_parts, "resolve", fake_resolve):
                 items, errors = ri.plan(host, cfg)
                 self.assertEqual(errors, [])
                 self.assertEqual([i["rig_id"] for i in items], ri.bound_rigs(cfg))
 
+    @mock.patch.object(rig_parts, "resolve", fake_resolve)
     def test_refusals(self):
         host, cfg = next(iter(BOUND.items()))
         with mock.patch.object(ri, "_git", return_value=" M rigs/x/rig.yml"):
@@ -39,6 +48,7 @@ class PlanTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
+    @mock.patch.object(rig_parts, "resolve", fake_resolve)
     def test_install_sidecar_check_and_stale_removal(self):
         host, cfg = next(iter(BOUND.items()))
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ri, "_git", side_effect=lambda repo, *a:
@@ -50,7 +60,8 @@ class InstallTests(unittest.TestCase):
             (dest / "notes.txt").write_text("left alone")
             items, errors = ri.plan(host, cfg)
             self.assertEqual(errors, [])
-            log = ri.install(items, dest)
+            parts_dir = Path(tmp) / "parts"
+            log = ri.install(items, dest, parts_dir=parts_dir)
             self.assertTrue(any("removed" in line and "oldrig.yml" in line for line in log))
             self.assertFalse((dest / "oldrig.yml").exists())
             self.assertTrue((dest / "notes.txt").exists())
@@ -69,9 +80,27 @@ class InstallTests(unittest.TestCase):
                 want = ",".join(ev["event_id"] for ev in rig_events.current_attestations(events, doc, "room_orientation"))
                 self.assertEqual(side["current_attestations.room_orientation"] or "", want)
                 self.assertEqual(yaml.safe_load(installed.read_text())["rig_id"], rid)
-            self.assertEqual(ri.check(cfg, dest), [])
-            (dest / f"{items[0]['rig_id']}.yml").write_text("edited")
-            self.assertTrue(any("differs" in p for p in ri.check(cfg, dest)))
+                if item["parts"] is not None:
+                    pside = parts_dir / rid / rig_parts.SIDECAR
+                    self.assertEqual(side["parts_sidecar"], str(pside))
+                    self.assertEqual(side["parts_sidecar_sha256"], ri._sha256(pside))
+                    self.assertEqual(side["hardware_library_commit"], item["parts"]["commit"])
+                    psc = yaml.safe_load(pside.read_text())
+                    for pid in item["parts"]["files"]:
+                        self.assertEqual(psc[f"parts.{pid}.sha256"], ri._sha256(parts_dir / rid / f"{pid}.yml"))
+            self.assertEqual(ri.check(cfg, dest, parts_dir=parts_dir), [])
+            rid = items[0]["rig_id"]
+            (parts_dir / rid / "tank.fish_imaging.palm1.yml").write_text("edited")
+            self.assertTrue(any("differs from hardware_library" in p for p in ri.check(cfg, dest, parts_dir=parts_dir)))
+            (dest / f"{rid}.yml").write_text("edited")
+            self.assertTrue(any("differs" in p for p in ri.check(cfg, dest, parts_dir=parts_dir)))
+
+    def test_parts_need_the_clone_path(self):
+        host, cfg = next(iter(BOUND.items()))
+        bad = copy.deepcopy(cfg)
+        bad["paths"].pop("hardware_library_clone")
+        with mock.patch.object(ri, "_git", return_value=""):
+            self.assertTrue(any("hardware_library_clone" in e for e in ri.plan(host, bad)[1]))
 
     def test_attestation_lines_follow_the_installed_bytes(self):
         rig = REPO / "rigs" / "omnifin0" / "rig.yml"

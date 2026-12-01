@@ -157,6 +157,10 @@
         "recording_transfer_root": {
           "type": "string",
           "description": "Root of the per-version recording-transfer sealer installs: <root>/<version>/bin/<script>, INSTALLED.json."
+        },
+        "hardware_library_clone": {
+          "type": "string",
+          "description": "A hardware_library clone the rig installer reads pinned commits from (git show), so its branch and working tree do not matter (rigs/README.md \"Parts\")."
         }
       }
     },

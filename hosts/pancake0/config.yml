@@ -759,6 +759,7 @@ paths:
   orange_run_dir: /run/orange
   shared_config_root: /etc/pancakebatter
   recording_transfer_root: /opt/recording-transfer   # per-version sealer installs (install_recording_transfer.sh)
+  hardware_library_clone: /home/jeremy/hardware_library   # rig_parts.py reads pinned commits from it (git show)
 
 # Kernel-side tuning the Orange rig depends on (recorded by check_kernel_tuning.py --record).
 # Drift here shows up as camera frame loss under load; see docs/kernel_tuning.md.

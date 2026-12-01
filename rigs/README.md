@@ -422,6 +422,44 @@ $EDITOR rigs/<rig_id>/revisions.json                # add "<rev>": {physical_sha
 
 Set `last_physical_change` when the hardware itself moved, not when a declaration was added.
 
+## Parts
+
+Consumers that need hardware_library part values (Citrus at START: dish base thickness and index,
+`fits_seats`, `screen_face`, footprint) read an **installed copy**, never a checkout (Jeremy,
+2026-12-01). `rigs/<rig_id>/parts.yml` pins one commit:
+
+```yaml
+schema: {name: rig_parts, version: 1}
+rig_id: omnifin0
+hardware_library_commit: <full 40-character sha>   # must be on the clone's origin/main (merged)
+dish_parts: [tank.fish_imaging.palm1, ...]          # the dishes the rig may use; each must declare fits_seats
+evidence: {note, declared_by, declared_at}
+```
+
+The installed set is `dish_parts` plus every `part_id` rig.yml names (media_stack layers and
+`imaging_configurations` support layers). `rig_parts.py` reads each `part.yml` from the pinned commit
+with `git show` in the host config's `paths.hardware_library_clone`, so the clone's branch and working
+tree do not matter; a part that is missing at that commit, or whose `part_id` does not match, refuses
+the install. The parts replace `/etc/pancakebatter/parts/<rig_id>/` as a whole (root-owned 0644,
+`<part_id>.yml` each) with a sidecar `parts.source`:
+
+```
+rig_id: omnifin0
+hardware_library_commit: <full sha>
+hardware_library_clone: <path>
+manifest: <path to rigs/<rig_id>/parts.yml>
+manifest_sha256: <sha256 of parts.yml>
+pancakebatter_commit: <full sha>
+installed: <ISO time>
+parts.<part_id>.path: parts/custom/<part_id>/part.yml   # one pair per part
+parts.<part_id>.sha256: <sha256 of the installed file>
+```
+
+A recording pins the rig sidecar's `parts_sidecar_sha256` and `hardware_library_commit` with the rig
+file. Changing parts.yml changes no rig.yml field, so it needs no rig_geometry_revision; it does need
+a reinstall, and `--check` reports installed parts that differ from the pinned commit. Parts of a rig
+that no longer pins any are removed.
+
 ## Install
 
 `sudo ./install_host_config.sh` (via `rig_install.py`), for each `rigs[].rig_id` in the host config:
@@ -454,7 +492,10 @@ Set `last_physical_change` when the hardware itself moved, not when a declaratio
    when the sidecar's `sha256`/`events_sha256` match the files they pinned. A rig_geometry_revision
    bump alone (a picture setting, say) does not end an attestation; a change to an orientation field does;
 5. removes installed rig files the host no longer binds, so a missing file means "not driven
-   by this host", never "use a default".
+   by this host", never "use a default";
+6. when the rig has `rigs/<rig_id>/parts.yml`, installs its hardware_library parts (see Parts) before
+   writing the rig sidecar, which then also records `parts_sidecar`, `parts_sidecar_sha256` and
+   `hardware_library_commit`. Any part problem refuses the whole install.
 
 `./install_host_config.sh --check` also reports stale or missing rig files.
 
