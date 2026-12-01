@@ -458,6 +458,8 @@ imaging_configurations:
     note: >-
       One configuration across all four arenas: the gasket, holder plate and vinyl are single plates with four
       bores (hardware_library tank_holder_plate, confirmed 2026-11-23), so they come off for every arena at once.
-      Proposal and decisions: rig-designer, accepted by Jeremy 2026-12-01.
+      Proposal and decisions: rig-designer, accepted by Jeremy 2026-12-01. Dish matching fields (fits_seats,
+      screen_face, dimensions.outer_diameter and winglet_tip_radius) as of hardware_library bdc5fa6 (PR #17);
+      palm1-3 fit winglet_hang; the gel disc carries the screen (face top).
     declared_by: Jeremy, via rig-designer
     declared_at: "2026-12-01"
