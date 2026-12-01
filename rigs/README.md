@@ -364,7 +364,10 @@ imaging_configurations:
   are null, and `height_above_reference_mm` is a **nominal**: the dish's own screen height (its seat
   height, plus its base thickness when `screen_face.face` is `top`) must be within
   `refocus_tolerance_mm` of it, which the consumer checks per dish. For a `flat_rest` seat the
-  nominal may not be below the seat.
+  nominal may not be below the seat. So a dish frosted on its floor (`face: top`) sits a base
+  thickness above an underside nominal (about 1.59 mm on omnifin0's `base_top`), outside 0.3, and
+  Citrus refuses START: the focus plane moved. Such a dish needs its own configuration, with its
+  nominal at about the base thickness, not `frosted_dish_on_base`.
 - `placement_tolerance_mm` is how far a dish may sit from its arena outline laterally. On omnifin0,
   more than this in `frosted_dish_on_base` means Citrus refuses START (Jeremy, 2026-12-01).
 - `allowed_arena_assignments` lists every per-arena combination that can physically be built; each
