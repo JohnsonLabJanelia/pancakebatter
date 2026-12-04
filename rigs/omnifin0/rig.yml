@@ -513,6 +513,6 @@ imaging_configurations:
       screen_face, dimensions.outer_diameter and winglet_tip_radius) as of hardware_library bdc5fa6 (PR #17);
       palm1-3 fit winglet_hang; the gel disc carries the screen (face top). Rev 18: the solid shelf is also a
       single plate, so gel_in_dish_on_solid_shelf is all four arenas too; solid shelf, in-dish gel disc and
-      palm1/palm2 flat_rest from hardware_library PR #18 (c17a6ea, not merged when drafted).
+      palm1/palm2 flat_rest from hardware_library PR #18 (merged at e203017).
     declared_by: Jeremy, via rig-designer
     declared_at: "2026-12-01"
