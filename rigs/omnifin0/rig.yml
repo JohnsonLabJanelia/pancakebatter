@@ -486,10 +486,12 @@ imaging_configurations:
       z_eff_formula: paraxial_flat_layers_v1
       evidence:
         note: >-
-          Built and checked dry 2026-12-04: palm1 and palm2 (mixed in one session allowed) rest flat on the
-          solid shelf, each with an 80 mm Cinegel disc (0.06, the media_stack film, calipered 2026-11-13) on its
-          floor as the screen. Screen height is derived per arena: seat -0.35 + dish base_thickness + 0.06,
-          about +5.71 (palm1) and +2.71 (palm2); the projector light crosses the solid shelf and the dish base.
+          Built and checked dry 2026-12-04: palm2-type dishes (3.0 base; Jeremy is making more copies) in all
+          four arenas rest flat on the solid shelf, each with an 80 mm Cinegel disc (0.06, the media_stack film,
+          calipered 2026-11-13) on its floor as the screen; palm1 is not used here (Jeremy, 2026-12-04), which
+          the per-arena calibration keyed to the dish part enforces. Screen height is derived per arena: seat
+          -0.35 + dish base_thickness + 0.06, about +2.71 for palm2; the projector light crosses the solid shelf
+          and the dish base.
           Outside refocus_tolerance_mm by design: Jeremy commissions a new canvas / calibration set for this
           configuration (2026-12-04), keyed per arena to the dish (Citrus); by-eye dry focus at the
           gel_cup_holder focus looked crisp on both dishes, depth of focus not measured. Placement 2 mm by eye
@@ -511,6 +513,6 @@ imaging_configurations:
       screen_face, dimensions.outer_diameter and winglet_tip_radius) as of hardware_library bdc5fa6 (PR #17);
       palm1-3 fit winglet_hang; the gel disc carries the screen (face top). Rev 18: the solid shelf is also a
       single plate, so gel_in_dish_on_solid_shelf is all four arenas too; solid shelf, in-dish gel disc and
-      palm1/palm2 flat_rest from hardware_library PR #18 (c87ae9c, not merged when drafted).
+      palm1/palm2 flat_rest from hardware_library PR #18 (c17a6ea, not merged when drafted).
     declared_by: Jeremy, via rig-designer
     declared_at: "2026-12-01"
