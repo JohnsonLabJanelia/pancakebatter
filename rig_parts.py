@@ -1,8 +1,8 @@
 """hardware_library parts a rig's consumers read, installed at a pinned commit (rigs/README.md "Parts").
 
 rigs/<rig_id>/parts.yml pins a hardware_library commit and names the dish parts the rig may use. The
-installed set is those dishes plus every part_id rig.yml itself names (media_stack layers and
-imaging_configurations support layers). Each part.yml is read from the pinned commit with `git show`,
+installed set is those dishes plus every part_id rig.yml itself names (media_stack layers,
+imaging_configurations support layers and dish-insert screens). Each part.yml is read from the pinned commit with `git show`,
 so the clone's working tree and branch do not matter, and the commit must be on the clone's
 origin/main (a merged part). They install root-owned 0644 as
 
@@ -43,10 +43,14 @@ def _git(clone: Path, *args: str) -> subprocess.CompletedProcess | None:
 
 
 def rig_part_ids(doc: dict[str, Any]) -> list[str]:
-    """Every part_id the rig document names (media_stack layers, imaging_configurations support layers)."""
+    """Every part_id the rig document names (media_stack layers, imaging_configurations support layers and
+    dish-insert screens)."""
     ids = [layer["part_id"] for layer in (doc.get("media_stack") or {}).get("layers") or [] if "part_id" in layer]
     for c in ((doc.get("imaging_configurations") or {}).get("configurations") or {}).values():
         ids += [s["part_id"] for s in c.get("support_layers") or [] if "part_id" in s]
+        screen = c.get("screen") or {}
+        if isinstance(screen, dict) and screen.get("part_id"):
+            ids.append(screen["part_id"])
     return ids
 
 

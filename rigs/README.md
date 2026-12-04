@@ -368,6 +368,21 @@ imaging_configurations:
   thickness above an underside nominal (about 1.59 mm on omnifin0's `base_top`), outside 0.3, and
   Citrus refuses START: the focus plane moved. Such a dish needs its own configuration, with its
   nominal at about the base thickness, not `frosted_dish_on_base`.
+- `screen.carried_by: dish_insert` (rev 18): a separate part lying on the dish floor carries the
+  screen, named by `screen.part_id` (a hardware_library part, installed with the rig's parts).
+  `layer_id`, `layers_from` and `height_above_reference_mm` are null: the height is **derived per
+  arena** by the consumer, as seat height + the dish part's `dimensions.base_thickness` + the insert
+  part's thickness, because dishes differ (palm1 and palm2 by 3 mm). Citrus checks each arena's
+  derived height against the screen height recorded with that arena's commissioned calibration
+  (within `refocus_tolerance_mm`), not against the reference face, and refuses the configuration
+  until such a calibration exists (citrus-agent, 2026-12-04). `part_id` appears only with this
+  carrier.
+- Seat heights may be negative: a seat below the reference face (omnifin0's solid shelf is 0.35
+  below the shelf base top it replaces). The reference face is a datum, the plane where that face
+  sits, and stays defined when its part is not installed.
+- `under_screen_layers` names media_stack layers (before the film, in stack order) or, when
+  `layers_from` is null, this configuration's `support_layers` ids (bottom first). The dish's own
+  base comes from the dish part.
 - `placement_tolerance_mm` is how far a dish may sit from its arena outline laterally. On omnifin0,
   more than this in `frosted_dish_on_base` means Citrus refuses START (Jeremy, 2026-12-01).
 - `allowed_arena_assignments` lists every per-arena combination that can physically be built; each
@@ -387,6 +402,8 @@ built from the rig and the dish part, so that every reader builds the same one:
   part).
 - Screen on the dish, `screen_face.face: top` (the fish-side face, the dish floor): no layers;
   z_eff = e.
+- Screen on a dish insert: no layers; z_eff = e − the insert's thickness, with e measured from the
+  dish floor (the insert's top is the screen).
 
 Everything in `imaging_configurations` except evidence is physical: a change needs a revision bump.
 

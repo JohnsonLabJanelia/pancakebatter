@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -141,8 +142,10 @@ REFERENCE_KEYS = REFERENCE_PHYSICAL + ("evidence",)
 SEAT_TYPES = ("winglet_hang", "flat_rest")
 SEAT_PHYSICAL = ("seat_type", "height_above_reference_mm", "max_body_diameter_mm", "max_footprint_diameter_mm")
 SEAT_KEYS = SEAT_PHYSICAL + ("evidence",)
-SCREEN_CARRIERS = ("rig_layer", "dish")
+SCREEN_CARRIERS = ("rig_layer", "dish", "dish_insert")
 SCREEN_KEYS = ("carried_by", "layer_id", "height_above_reference_mm")
+# carried_by dish_insert only (rev 18): the hardware_library part lying on the dish floor that carries the screen.
+SCREEN_INSERT_KEYS = SCREEN_KEYS + ("part_id",)
 SUPPORT_LAYER_KEYS = ("id", "part_id")
 LAYER_SOURCES = ("media_stack", None)
 Z_EFF_FORMULAS = ("paraxial_flat_layers_v1",)
@@ -150,6 +153,7 @@ CONFIG_PHYSICAL = ("seat", "support_layers", "screen", "under_screen_layers", "l
                    "placement_tolerance_mm", "z_eff_formula")
 CONFIG_KEYS = CONFIG_PHYSICAL + ("evidence",)
 LAYER_ID = re.compile(r"^[a-z0-9_]+$")
+PART_ID = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)+$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -435,6 +439,11 @@ def _number_or_unknown(v: Any, minimum: float) -> bool:
     return v == UNKNOWN or (isinstance(v, (int, float)) and not isinstance(v, bool) and v >= minimum)
 
 
+def _signed_or_unknown(v: Any) -> bool:
+    """A finite number of either sign (a height below the reference face), or unknown."""
+    return v == UNKNOWN or (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v))
+
+
 def _layer_value_errors(where: str, values: dict[str, Any]) -> list[str]:
     errs = []
     if "part_id" in values and not (isinstance(values["part_id"], str) and
@@ -630,7 +639,9 @@ def _imaging_errors(doc: dict[str, Any]) -> list[str]:
             continue
         if seat["seat_type"] not in SEAT_TYPES:
             errs.append(f"{sw}.seat_type: one of {SEAT_TYPES}")
-        for k in SEAT_PHYSICAL[1:]:
+        if not _signed_or_unknown(seat["height_above_reference_mm"]):
+            errs.append(f"{sw}.height_above_reference_mm: a finite number (negative is below the reference) or unknown")
+        for k in SEAT_PHYSICAL[2:]:
             if not _number_or_unknown(seat[k], 0):
                 errs.append(f"{sw}.{k}: number >= 0 or unknown")
         errs += _evidence_errors(sw, seat["evidence"])
@@ -659,9 +670,11 @@ def _imaging_errors(doc: dict[str, Any]) -> list[str]:
                     errs.append(f"{cw}.support_layers[{i}].id: lowercase [a-z0-9_]+ required")
                 errs += _layer_value_errors(f"{cw}.support_layers[{i}]", x)
         under = c["under_screen_layers"]
-        if not (isinstance(under, list) and all(u in ids[:film] for u in under)
-                and under == [i for i in ids[:film] if i in under]):
-            errs.append(f"{cw}.under_screen_layers: media_stack layer ids before the film, in stack order")
+        support_ids = [x.get("id") for x in sl] if isinstance(sl, list) and all(isinstance(x, dict) for x in sl) else []
+        in_order = lambda pool: all(u in pool for u in under) and under == [i for i in pool if i in under]  # noqa: E731
+        if not (isinstance(under, list) and (in_order(ids[:film]) or (c["layers_from"] is None and in_order(support_ids)))):
+            errs.append(f"{cw}.under_screen_layers: media_stack layer ids before the film, in stack order; or, when "
+                        f"layers_from is null, this configuration's support_layers ids, bottom first")
         if not (isinstance(c["dish_seat_types"], list) and c["dish_seat_types"]
                 and all(t in SEAT_TYPES for t in c["dish_seat_types"])):
             errs.append(f"{cw}.dish_seat_types: a non-empty list from {SEAT_TYPES}")
@@ -697,10 +710,24 @@ def _screen_errors(cw: str, c: dict[str, Any], layers: list[dict[str, Any]], ids
                    ref: dict[str, Any], seat: Any) -> list[str]:
     sc = c["screen"]
     sw = f"{cw}.screen"
-    if not isinstance(sc, dict) or set(sc) != set(SCREEN_KEYS):
-        return [f"{sw}: required keys {list(SCREEN_KEYS)}, no others"]
+    insert = isinstance(sc, dict) and sc.get("carried_by") == "dish_insert"
+    keys = SCREEN_INSERT_KEYS if insert else SCREEN_KEYS
+    if not isinstance(sc, dict) or set(sc) != set(keys):
+        return [f"{sw}: required keys {list(keys)}, no others"]
     errs = []
     h = sc["height_above_reference_mm"]
+    if insert:
+        # Derived per arena by the consumer: seat height + the dish part's base_thickness + the insert part's
+        # thickness. One number cannot hold it (dishes differ), so the rig file states none.
+        if h is not None:
+            errs.append(f"{sw}.height_above_reference_mm: null when a dish insert carries the screen (derived per arena)")
+        if sc["layer_id"] is not None:
+            errs.append(f"{sw}.layer_id: null when a dish insert carries the screen")
+        if c["layers_from"] is not None:
+            errs.append(f"{cw}.layers_from: null when a dish insert carries the screen")
+        if not (isinstance(sc["part_id"], str) and PART_ID.match(sc["part_id"])):
+            errs.append(f"{sw}.part_id: the hardware_library part id of the insert")
+        return errs
     if not _number_or_unknown(h, 0):
         errs.append(f"{sw}.height_above_reference_mm: number >= 0 or unknown")
     if sc["carried_by"] == "rig_layer":

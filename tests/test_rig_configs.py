@@ -636,11 +636,12 @@ def with_imaging(mutate=None):
 
 
 class ImagingConfigurationTests(unittest.TestCase):
-    def test_omnifin0_declares_both_configurations_and_keeps_its_stack(self):
+    def test_omnifin0_declares_its_configurations_and_keeps_its_stack(self):
         doc = RIGS["omnifin0"]
         self.assertEqual(rc.validate(doc), [])
         ic = doc["imaging_configurations"]
-        self.assertEqual(sorted(ic["configurations"]), ["frosted_dish_on_base", "gel_cup_holder"])
+        self.assertEqual(sorted(ic["configurations"]),
+                         ["frosted_dish_on_base", "gel_cup_holder", "gel_in_dish_on_solid_shelf"])
         # The old datum is the new seat minus the new screen height: no silent 0.06 mm change.
         gel = ic["configurations"]["gel_cup_holder"]
         seat = ic["seats"][gel["seat"]]["height_above_reference_mm"]
@@ -698,6 +699,39 @@ class ImagingConfigurationTests(unittest.TestCase):
             ic["configurations"]["frosted_dish_on_base"]["screen"]["height_above_reference_mm"] = 3.0
         self.assertEqual(rc.validate(with_imaging(top_face)), [])
 
+    def test_dish_insert_screen(self):
+        ins = lambda ic: ic["configurations"]["gel_in_dish_on_solid_shelf"]  # noqa: E731
+        self.assertEqual(ins(RIGS["omnifin0"]["imaging_configurations"])["screen"]["carried_by"], "dish_insert")
+        self.assertEqual(RIGS["omnifin0"]["imaging_configurations"]["seats"]["solid_shelf_top"]
+                         ["height_above_reference_mm"], -0.35)
+        for mutate, needle in (
+            (lambda ic: ins(ic)["screen"].update(height_above_reference_mm=5.71), "null when a dish insert"),
+            (lambda ic: ins(ic)["screen"].update(layer_id="film"), "layer_id: null when a dish insert"),
+            (lambda ic: ins(ic).update(layers_from="media_stack"), "layers_from: null when a dish insert"),
+            (lambda ic: ins(ic)["screen"].update(part_id="gel"), "part_id: the hardware_library part id"),
+            (lambda ic: ins(ic)["screen"].pop("part_id"), "required keys"),
+            (lambda ic: ic["configurations"]["frosted_dish_on_base"]["screen"].update(part_id="optic.a.b"),
+             "required keys"),
+            (lambda ic: ins(ic).update(under_screen_layers=["shelf", "solid_shelf"]), "under_screen_layers"),
+            (lambda ic: ic["seats"]["solid_shelf_top"].update(height_above_reference_mm=float("inf")),
+             "a finite number"),
+            (lambda ic: ic["seats"]["solid_shelf_top"].update(height_above_reference_mm="low"), "a finite number"),
+        ):
+            with self.subTest(needle=needle):
+                errs = rc.validate(with_imaging(mutate))
+                self.assertTrue(any(needle in e for e in errs), errs)
+        # Support-layer ids are only for configurations whose layers do not come from media_stack.
+        errs = rc.validate(with_imaging(lambda ic: ic["configurations"]["gel_cup_holder"]
+                                        .update(under_screen_layers=["shelf_base"])))
+        self.assertTrue(any("under_screen_layers" in e for e in errs), errs)
+        self.assertNotEqual(rc.physical_digest(with_imaging(lambda ic: ins(ic)["screen"].update(
+            part_id="optic.fish_imaging.other_disc"))), rc.physical_digest(RIGS["omnifin0"]))
+
+    def test_dish_insert_parts_are_installed(self):
+        import rig_parts
+        self.assertIn("optic.fish_imaging.dish_gel_disc", rig_parts.rig_part_ids(RIGS["omnifin0"]))
+        self.assertIn("mount.fish_imaging.solid_imaging_shelf", rig_parts.rig_part_ids(RIGS["omnifin0"]))
+
     def test_needs_a_media_stack(self):
         doc = copy.deepcopy(RIGS["omnifin0"])
         del doc["media_stack"]
@@ -720,4 +754,13 @@ class ImagingConfigurationTests(unittest.TestCase):
     @unittest.skipUnless(__import__("importlib").util.find_spec("jsonschema"), "jsonschema not installed")
     def test_json_schema_accepts_it(self):
         import jsonschema
-        hostconfig.schema_validator(jsonschema, SCHEMA).validate(RIGS["omnifin0"])
+        v = hostconfig.schema_validator(jsonschema, SCHEMA)
+        v.validate(RIGS["omnifin0"])
+        for mutate in (lambda ic: ic["configurations"]["gel_in_dish_on_solid_shelf"]["screen"].pop("part_id"),
+                       lambda ic: ic["configurations"]["gel_in_dish_on_solid_shelf"]["screen"]
+                       .update(height_above_reference_mm=5.7),
+                       lambda ic: ic["configurations"]["gel_cup_holder"]["screen"].update(part_id="optic.a.b"),
+                       lambda ic: ic["configurations"]["gel_cup_holder"]["screen"]
+                       .update(height_above_reference_mm=None)):
+            with self.subTest():
+                self.assertFalse(v.is_valid(with_imaging(mutate)))

@@ -1825,14 +1825,13 @@
               "height_above_reference_mm": {
                 "oneOf": [
                   {
-                    "type": "number",
-                    "minimum": 0
+                    "type": "number"
                   },
                   {
                     "const": "unknown"
                   }
                 ],
-                "description": "Geometric height of the seat above reference_face."
+                "description": "Geometric height of the seat above reference_face; negative when the seat is below it."
               },
               "max_body_diameter_mm": {
                 "oneOf": [
@@ -1942,7 +1941,8 @@
                   "carried_by": {
                     "enum": [
                       "rig_layer",
-                      "dish"
+                      "dish",
+                      "dish_insert"
                     ]
                   },
                   "layer_id": {
@@ -1955,7 +1955,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "The media_stack film layer when carried_by is rig_layer; null when the dish carries it."
+                    "description": "The media_stack film layer when carried_by is rig_layer; null when the dish or a dish insert carries it."
                   },
                   "height_above_reference_mm": {
                     "oneOf": [
@@ -1965,11 +1965,57 @@
                       },
                       {
                         "const": "unknown"
+                      },
+                      {
+                        "type": "null"
                       }
                     ],
-                    "description": "Geometric height of the screen's fish-side face above reference_face; a nominal when the dish carries the screen (the dish's own must be within refocus_tolerance_mm)."
+                    "description": "Geometric height of the screen's fish-side face above reference_face; a nominal when the dish carries the screen (the dish's own must be within refocus_tolerance_mm). Null when a dish insert carries it: derived per arena (seat height + dish base_thickness + insert thickness)."
+                  },
+                  "part_id": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)+$",
+                    "description": "carried_by dish_insert only (required there): the hardware_library part lying on the dish floor that carries the screen."
                   }
-                }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "carried_by": {
+                          "const": "dish_insert"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "part_id"
+                      ],
+                      "properties": {
+                        "layer_id": {
+                          "type": "null"
+                        },
+                        "height_above_reference_mm": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "else": {
+                      "not": {
+                        "required": [
+                          "part_id"
+                        ]
+                      },
+                      "properties": {
+                        "height_above_reference_mm": {
+                          "not": {
+                            "type": "null"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
               },
               "under_screen_layers": {
                 "type": "array",
@@ -1977,7 +2023,7 @@
                   "type": "string",
                   "pattern": "^[a-z0-9_]+$"
                 },
-                "description": "media_stack layer ids between projector and screen, projector side first."
+                "description": "Layer ids between projector and screen, projector side first: media_stack layer ids before the film, or, when layers_from is null, this configuration's support_layers ids. The dish's own base comes from the dish part."
               },
               "layers_from": {
                 "oneOf": [

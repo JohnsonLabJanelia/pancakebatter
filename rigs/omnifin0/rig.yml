@@ -14,7 +14,7 @@ schema:
 rig_id: omnifin0
 # 1-3 were Citrus's untracked targets/rigs/omnifin0/omnifin0_config.json (rig_config_v1);
 # 4 is the first declaration here, so a pinned 3 still means Citrus's file.
-rig_geometry_revision: 17
+rig_geometry_revision: 18
 description: Four-arena projection rig on pancake0; one BenQ projector, four 20 MP cameras (HB-20000-SB).
 last_physical_change: "2026-11-10"   # projector driven at 1920x1080@240 (rev 11); events.yml e4/e5
 
@@ -373,6 +373,9 @@ imaging_configurations:
         top_face; the pocket floor in each holder bore). Physical and fixed within the rig; the projector is
         focused on the screen at this face. Tolerance (Jeremy, 2026-12-01, via rig-designer): a screen-height
         change within 0.3 mm needs no refocus and no new geometric calibration; beyond it, both.
+        As a datum (rev 18): the plane where the shelf base top sits on its supports, so it stays defined
+        when the base is replaced by the solid shelf. The base calipered 6.4 (Jeremy, 2026-12-04; CAD 6.35
+        trusted).
       declared_by: Jeremy (shelves-and-dishes proposal, accepted 2026-12-01), via rig-designer
       declared_at: "2026-12-01"
   seats:
@@ -403,6 +406,23 @@ imaging_configurations:
           A palm2-style dish (winglets to r 57.7) does not.
         declared_by: rig-designer from CAD; via pancake-batter
         declared_at: "2026-12-01"
+    solid_shelf_top:
+      seat_type: flat_rest
+      height_above_reference_mm: -0.35
+      max_body_diameter_mm: unknown
+      max_footprint_diameter_mm: unknown
+      evidence:
+        note: >-
+          Top of the solid clear acrylic shelf (hardware_library mount.fish_imaging.solid_imaging_shelf, a copy
+          of the shelf base with no bores), which replaces the shelf base, gasket, holder plate and vinyl. 6.00
+          by calipers (2026-12-04) on the same supports as the 6.35 (CAD; calipered 6.4) base it replaces, so
+          its top is 0.35 below the reference face. No bore, so no body limit. No footprint limit: the dishes
+          are placed with their winglets rotated so neighbours do not touch. Orientation is free; at the
+          110 mm pitch in one row, same-orientation dishes (winglets to r 57.7, bodies 90) clear by about 7 mm
+          at worst, and tips meet only past about 35 deg of relative turn (approximate; winglet width is not in
+          the part).
+        declared_by: Jeremy (2026-12-04), via rig-designer
+        declared_at: "2026-12-04"
   configurations:
     gel_cup_holder:
       seat: holder_top
@@ -450,16 +470,47 @@ imaging_configurations:
           being redesigned).
         declared_by: Jeremy (accepted proposal and decisions, 2026-12-01), via rig-designer
         declared_at: "2026-12-01"
+    gel_in_dish_on_solid_shelf:
+      seat: solid_shelf_top
+      support_layers:
+        - {id: solid_shelf, part_id: mount.fish_imaging.solid_imaging_shelf}
+      screen:
+        carried_by: dish_insert
+        layer_id: null
+        height_above_reference_mm: null
+        part_id: optic.fish_imaging.dish_gel_disc
+      under_screen_layers: [solid_shelf]
+      layers_from: null
+      dish_seat_types: [flat_rest]
+      placement_tolerance_mm: 2
+      z_eff_formula: paraxial_flat_layers_v1
+      evidence:
+        note: >-
+          Built and checked dry 2026-12-04: palm1 and palm2 (mixed in one session allowed) rest flat on the
+          solid shelf, each with an 80 mm Cinegel disc (0.06, the media_stack film, calipered 2026-11-13) on its
+          floor as the screen. Screen height is derived per arena: seat -0.35 + dish base_thickness + 0.06,
+          about +5.71 (palm1) and +2.71 (palm2); the projector light crosses the solid shelf and the dish base.
+          Outside refocus_tolerance_mm by design: Jeremy commissions a new canvas / calibration set for this
+          configuration (2026-12-04), keyed per arena to the dish (Citrus); by-eye dry focus at the
+          gel_cup_holder focus looked crisp on both dishes, depth of focus not measured. Placement 2 mm by eye
+          on the arena outline with Orange's per-session rim fit (the gel disc does not interfere, Jeremy). No
+          holder plate between arenas, so stray light between them is not blocked.
+        declared_by: Jeremy (2026-12-04), via rig-designer
+        declared_at: "2026-12-04"
   allowed_arena_assignments:
     - {arena_1: gel_cup_holder, arena_2: gel_cup_holder, arena_3: gel_cup_holder, arena_4: gel_cup_holder}
     - {arena_1: frosted_dish_on_base, arena_2: frosted_dish_on_base, arena_3: frosted_dish_on_base,
        arena_4: frosted_dish_on_base}
+    - {arena_1: gel_in_dish_on_solid_shelf, arena_2: gel_in_dish_on_solid_shelf, arena_3: gel_in_dish_on_solid_shelf,
+       arena_4: gel_in_dish_on_solid_shelf}
   evidence:
     note: >-
       One configuration across all four arenas: the gasket, holder plate and vinyl are single plates with four
       bores (hardware_library tank_holder_plate, confirmed 2026-11-23), so they come off for every arena at once.
       Proposal and decisions: rig-designer, accepted by Jeremy 2026-12-01. Dish matching fields (fits_seats,
       screen_face, dimensions.outer_diameter and winglet_tip_radius) as of hardware_library bdc5fa6 (PR #17);
-      palm1-3 fit winglet_hang; the gel disc carries the screen (face top).
+      palm1-3 fit winglet_hang; the gel disc carries the screen (face top). Rev 18: the solid shelf is also a
+      single plate, so gel_in_dish_on_solid_shelf is all four arenas too; solid shelf, in-dish gel disc and
+      palm1/palm2 flat_rest from hardware_library PR #18 (c87ae9c, not merged when drafted).
     declared_by: Jeremy, via rig-designer
     declared_at: "2026-12-01"
