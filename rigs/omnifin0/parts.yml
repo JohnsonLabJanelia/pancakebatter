@@ -6,7 +6,7 @@ schema:
   name: rig_parts
   version: 1
 rig_id: omnifin0
-hardware_library_commit: e203017d93591bad290c1c7534537c4589956690   # main, PR #18 merge (solid shelf, dish gel disc, flat_rest)
+hardware_library_commit: 099eb8a03b7c7df944676cfe8718a6549f208f97   # main, PR #20 merge (includes PR #19 c4af146: palm3 flat_rest)
 dish_parts:
   - tank.fish_imaging.palm1
   - tank.fish_imaging.palm2
@@ -17,6 +17,11 @@ evidence:
     parts from here at one pinned, merged commit. palm1-3 are the built dishes; palm4 is being redesigned
     and is not a part yet. Rev 18 (2026-12-04): bumped from bdc5fa6 to the PR #18 merge for
     mount.fish_imaging.solid_imaging_shelf and optic.fish_imaging.dish_gel_disc; palm1 keeps flat_rest (the
-    per-arena calibration is the gate, Jeremy).
+    per-arena calibration is the gate, Jeremy). 2026-12-06: bumped to 099eb8a (PR #20 merge, includes PR #19
+    c4af146) so palm3 declares fits_seats [winglet_hang, flat_rest] ("We should fix this so palm 3 can be placed
+    directly down like palm 1 and 2 can be currently", Jeremy, relayed by experiment-spec). Since e203017, under
+    parts/ only palm3's part.yml changed; PR #20's samples/ is not installed. flat_rest alone does not make palm3
+    pass Citrus START in gel_in_dish_on_solid_shelf: that screen is the Ø80 gel disc, which a 30.3 mm lane cannot
+    carry, and the kenji calibration is keyed to palm2. The lane's rotation must be registered each session.
   declared_by: Jeremy, via pancake-batter
-  declared_at: "2026-12-04"
+  declared_at: "2026-12-06"
