@@ -641,7 +641,8 @@ class ImagingConfigurationTests(unittest.TestCase):
         self.assertEqual(rc.validate(doc), [])
         ic = doc["imaging_configurations"]
         self.assertEqual(sorted(ic["configurations"]),
-                         ["frosted_dish_on_base", "gel_cup_holder", "gel_in_dish_on_solid_shelf"])
+                         ["frosted_dish_on_base", "frosted_dish_on_solid_shelf", "gel_cup_holder",
+                          "gel_in_dish_on_solid_shelf"])
         # The old datum is the new seat minus the new screen height: no silent 0.06 mm change.
         gel = ic["configurations"]["gel_cup_holder"]
         seat = ic["seats"][gel["seat"]]["height_above_reference_mm"]
@@ -727,6 +728,22 @@ class ImagingConfigurationTests(unittest.TestCase):
         self.assertNotEqual(rc.physical_digest(with_imaging(lambda ic: ins(ic)["screen"].update(
             part_id="optic.fish_imaging.other_disc"))), rc.physical_digest(RIGS["omnifin0"]))
 
+    def test_dish_screen_on_a_seat_below_the_reference(self):
+        fr = lambda ic: ic["configurations"]["frosted_dish_on_solid_shelf"]  # noqa: E731
+        sc = fr(RIGS["omnifin0"]["imaging_configurations"])["screen"]
+        self.assertEqual((sc["carried_by"], sc["height_above_reference_mm"]), ("dish", -0.35))
+        for mutate, needle in (
+            (lambda ic: fr(ic)["screen"].update(height_above_reference_mm=-0.5), "below its seat height"),
+            (lambda ic: fr(ic)["screen"].update(height_above_reference_mm=float("nan")), "a number or unknown"),
+            (lambda ic: fr(ic)["screen"].update(height_above_reference_mm="low"), "a number or unknown"),
+            (lambda ic: ic["configurations"]["gel_cup_holder"]["screen"].update(height_above_reference_mm=-0.1),
+             "number >= 0"),
+        ):
+            with self.subTest(needle=needle):
+                errs = rc.validate(with_imaging(mutate))
+                self.assertTrue(any(needle in e for e in errs), errs)
+        self.assertEqual(rc.validate(with_imaging(lambda ic: fr(ic)["screen"].update(height_above_reference_mm=1.0))), [])
+
     def test_dish_insert_parts_are_installed(self):
         import rig_parts
         self.assertIn("optic.fish_imaging.dish_gel_disc", rig_parts.rig_part_ids(RIGS["omnifin0"]))
@@ -761,6 +778,8 @@ class ImagingConfigurationTests(unittest.TestCase):
                        .update(height_above_reference_mm=5.7),
                        lambda ic: ic["configurations"]["gel_cup_holder"]["screen"].update(part_id="optic.a.b"),
                        lambda ic: ic["configurations"]["gel_cup_holder"]["screen"]
-                       .update(height_above_reference_mm=None)):
+                       .update(height_above_reference_mm=None),
+                       lambda ic: ic["configurations"]["gel_cup_holder"]["screen"]
+                       .update(height_above_reference_mm=-0.1)):
             with self.subTest():
                 self.assertFalse(v.is_valid(with_imaging(mutate)))

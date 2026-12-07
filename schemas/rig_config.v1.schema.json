@@ -1960,8 +1960,7 @@
                   "height_above_reference_mm": {
                     "oneOf": [
                       {
-                        "type": "number",
-                        "minimum": 0
+                        "type": "number"
                       },
                       {
                         "const": "unknown"
@@ -1970,7 +1969,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "Geometric height of the screen's fish-side face above reference_face; a nominal when the dish carries the screen (the dish's own must be within refocus_tolerance_mm). Null when a dish insert carries it: derived per arena (seat height + dish base_thickness + insert thickness)."
+                    "description": "Geometric height of the screen's fish-side face above reference_face; a nominal when the dish carries the screen (the dish's own must be within refocus_tolerance_mm), and then it may be negative (a dish underside on a seat below reference_face) but not below a flat_rest seat. At least 0 when a rig layer carries it. Null when a dish insert carries it: derived per arena (seat height + dish base_thickness + insert thickness)."
                   },
                   "part_id": {
                     "type": "string",
@@ -2011,6 +2010,30 @@
                           "not": {
                             "type": "null"
                           }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "carried_by": {
+                          "const": "rig_layer"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "height_above_reference_mm": {
+                          "oneOf": [
+                            {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            {
+                              "const": "unknown"
+                            }
+                          ]
                         }
                       }
                     }

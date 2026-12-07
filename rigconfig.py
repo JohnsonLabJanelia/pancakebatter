@@ -728,7 +728,12 @@ def _screen_errors(cw: str, c: dict[str, Any], layers: list[dict[str, Any]], ids
         if not (isinstance(sc["part_id"], str) and PART_ID.match(sc["part_id"])):
             errs.append(f"{sw}.part_id: the hardware_library part id of the insert")
         return errs
-    if not _number_or_unknown(h, 0):
+    if sc["carried_by"] == "dish":
+        # A dish-carried screen may sit below the reference face (rev 19: a frosted underside on a seat
+        # below it); the seat check below still keeps it at or above a flat_rest seat.
+        if not _signed_or_unknown(h):
+            errs.append(f"{sw}.height_above_reference_mm: a number or unknown")
+    elif not _number_or_unknown(h, 0):
         errs.append(f"{sw}.height_above_reference_mm: number >= 0 or unknown")
     if sc["carried_by"] == "rig_layer":
         if film is None or sc["layer_id"] != ids[film]:
@@ -750,7 +755,7 @@ def _screen_errors(cw: str, c: dict[str, Any], layers: list[dict[str, Any]], ids
         # A nominal: the dish's own screen height (seat height + its screen face's offset, from the part)
         # must be within reference_face.refocus_tolerance_mm of it, which the consumer checks per dish.
         seat_h = seat.get("height_above_reference_mm") if isinstance(seat, dict) else UNKNOWN
-        if (isinstance(seat, dict) and seat.get("seat_type") == "flat_rest" and _number_or_unknown(h, 0)
+        if (isinstance(seat, dict) and seat.get("seat_type") == "flat_rest" and _signed_or_unknown(h)
                 and UNKNOWN not in (h, seat_h) and h < seat_h - SUM_TOLERANCE_MM):
             errs.append(f"{sw}.height_above_reference_mm: {h} is below its seat height {seat_h}; a dish resting "
                         f"flat carries its screen at or above the seat")
