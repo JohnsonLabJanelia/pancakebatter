@@ -2,5 +2,7 @@
 hdf5-tools
 graphviz
 imagemagick
+# Video player
+mpv
 python3-tk
 tk
