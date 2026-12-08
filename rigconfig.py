@@ -756,7 +756,7 @@ def _screen_errors(cw: str, c: dict[str, Any], layers: list[dict[str, Any]], ids
         # must be within reference_face.refocus_tolerance_mm of it, which the consumer checks per dish.
         seat_h = seat.get("height_above_reference_mm") if isinstance(seat, dict) else UNKNOWN
         if (isinstance(seat, dict) and seat.get("seat_type") == "flat_rest" and _signed_or_unknown(h)
-                and UNKNOWN not in (h, seat_h) and h < seat_h - SUM_TOLERANCE_MM):
+                and _signed_or_unknown(seat_h) and UNKNOWN not in (h, seat_h) and h < seat_h - SUM_TOLERANCE_MM):
             errs.append(f"{sw}.height_above_reference_mm: {h} is below its seat height {seat_h}; a dish resting "
                         f"flat carries its screen at or above the seat")
     else:
