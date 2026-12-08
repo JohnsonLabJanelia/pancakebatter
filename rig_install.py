@@ -162,7 +162,8 @@ def install(items: list[dict], dest_dir: Path = DEST_DIR, repo: Path = REPO,
             text = rig_parts.sidecar_text(rid, p["manifest_path"], p["manifest_bytes"], p["commit"], p["clone"],
                                           p["files"], commit)
             parts_side = rig_parts.install(rid, p["files"], text, parts_dir) / rig_parts.SIDECAR
-            log.append(f"installed {parts_side.parent} ({len(p['files'])} parts @ hardware_library {p['commit'][:12]})")
+            log.append(f"installed {parts_side.parent} ({sum(not k.startswith('samples/') for k in p['files'])} parts, "
+                       f"{sum(k.startswith('samples/') for k in p['files'])} dish copies @ hardware_library {p['commit'][:12]})")
         side = dest.with_name(dest.name + ".source")
         side.write_text(sidecar(item, dest, events_dest, commit, dirty, parts_side))
         os.chmod(side, 0o644)

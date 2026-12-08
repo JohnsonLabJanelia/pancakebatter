@@ -456,7 +456,12 @@ evidence: {note, declared_by, declared_at}
 ```
 
 The installed set is `dish_parts` plus every `part_id` rig.yml names (media_stack layers and
-`imaging_configurations` support layers). `rig_parts.py` reads each `part.yml` from the pinned commit
+`imaging_configurations` support layers), plus the **dish copies**: every hardware_library
+`samples/<sample_id>.yml` at the pinned commit whose `part_id` is one of `dish_parts` (calipered sizes of
+one physical dish; a size a copy leaves out falls back to the part). They install as
+`samples/<sample_id>.yml` under the rig's parts directory. Material samples (gel, PTFE, grease) and other
+rigs' dishes are not installed (Jeremy, 2026-12-08). A copy whose `sample_id` does not name its file
+refuses the install. `rig_parts.py` reads each `part.yml` from the pinned commit
 with `git show` in the host config's `paths.hardware_library_clone`, so the clone's branch and working
 tree do not matter; a part that is missing at that commit, or whose `part_id` does not match, refuses
 the install. The parts replace `/etc/pancakebatter/parts/<rig_id>/` as a whole (root-owned 0644,
@@ -472,6 +477,8 @@ pancakebatter_commit: <full sha>
 installed: <ISO time>
 parts.<part_id>.path: parts/custom/<part_id>/part.yml   # one pair per part
 parts.<part_id>.sha256: <sha256 of the installed file>
+samples.<sample_id>.path: samples/<sample_id>.yml      # one pair per dish copy
+samples.<sample_id>.sha256: <sha256 of the installed file>
 ```
 
 A recording pins the rig sidecar's `parts_sidecar_sha256` and `hardware_library_commit` with the rig

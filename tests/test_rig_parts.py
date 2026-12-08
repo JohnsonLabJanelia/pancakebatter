@@ -97,3 +97,40 @@ class RigPartsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def _commit_samples(self, samples):
+        d = self.clone / "samples"
+        d.mkdir(exist_ok=True)
+        for name, body in samples.items():
+            (d / name).write_text(yaml.safe_dump(body))
+        (d / "README.md").write_text("not a sample\n")
+        git(self.clone, "add", "-A")
+        git(self.clone, "commit", "-qm", "samples")
+        commit = git(self.clone, "rev-parse", "HEAD")
+        git(self.clone, "update-ref", "refs/remotes/origin/main", commit)
+        return {**self.manifest, "hardware_library_commit": commit}
+
+    def test_dish_copies_of_the_rig_dishes_install_under_samples(self):
+        m = self._commit_samples({
+            "palm1-c1.yml": {"sample_id": "palm1-c1", "part_id": "tank.fish_imaging.palm1"},
+            "gel-1.yml": {"sample_id": "gel-1", "part_id": "optic.fish_imaging.dish_gel_disc"},   # a material piece
+            "palm9-c1.yml": {"sample_id": "palm9-c1", "part_id": "tank.fish_imaging.palm9"},      # not this rig's dish
+        })
+        parts, errs = rp.resolve("omnifin0", DOC, m, self.clone)
+        self.assertEqual(errs, [])
+        self.assertEqual(sorted(k for k in parts if k.startswith("samples/")), ["samples/palm1-c1"])
+        dest = Path(self.tmp.name) / "etc_parts"
+        side = rp.sidecar_text("omnifin0", Path("parts.yml"), b"m", m["hardware_library_commit"], self.clone, parts, "f" * 40)
+        d = rp.install("omnifin0", parts, side, dest)
+        self.assertTrue((d / "samples" / "palm1-c1.yml").is_file())
+        self.assertEqual(oct((d / "samples").stat().st_mode & 0o777), "0o755")
+        self.assertEqual(rp.check("omnifin0", parts, dest), [])
+        sc = yaml.safe_load((d / rp.SIDECAR).read_text())
+        self.assertEqual(sc["samples.palm1-c1.sha256"], rp._sha256(parts["samples/palm1-c1"]["data"]))
+        self.assertNotIn("parts.samples/palm1-c1.sha256", sc)
+        (d / "samples" / "palm1-c9.yml").write_text("x")
+        self.assertTrue(any("samples/palm1-c9.yml installed but not pinned" in e for e in rp.check("omnifin0", parts, dest)))
+
+    def test_a_dish_copy_whose_id_does_not_name_its_file_is_refused(self):
+        m = self._commit_samples({"palm1-c2.yml": {"sample_id": "palm1-c1", "part_id": "tank.fish_imaging.palm1"}})
+        self.assertTrue(any("does not name its file" in e for e in rp.resolve("omnifin0", DOC, m, self.clone)[1]))

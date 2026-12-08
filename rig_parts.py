@@ -2,11 +2,14 @@
 
 rigs/<rig_id>/parts.yml pins a hardware_library commit and names the dish parts the rig may use. The
 installed set is those dishes plus every part_id rig.yml itself names (media_stack layers,
-imaging_configurations support layers and dish-insert screens). Each part.yml is read from the pinned commit with `git show`,
+imaging_configurations support layers and dish-insert screens), and the dish copies: every
+samples/<sample_id>.yml at the commit whose part_id is one of the dish_parts (calipered sizes of one
+physical dish; anything a copy leaves out falls back to the part). Each part.yml is read from the pinned commit with `git show`,
 so the clone's working tree and branch do not matter, and the commit must be on the clone's
 origin/main (a merged part). They install root-owned 0644 as
 
     /etc/pancakebatter/parts/<rig_id>/<part_id>.yml
+    /etc/pancakebatter/parts/<rig_id>/samples/<sample_id>.yml   (dish copies)
     /etc/pancakebatter/parts/<rig_id>/parts.source      (sidecar: commit, manifest sha, per-file sha256)
 
 The clone is the host config's paths.hardware_library_clone.
@@ -26,9 +29,11 @@ import yaml
 
 DEST_DIR = Path("/etc/pancakebatter/parts")
 SIDECAR = "parts.source"
+SAMPLES = "samples"
 MANIFEST_KEYS = ("schema", "rig_id", "hardware_library_commit", "dish_parts", "evidence")
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 PART_ID = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)+$")
+SAMPLE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
 def _sha256(data: bytes) -> str:
@@ -118,6 +123,40 @@ def resolve(rig_id: str, doc: dict[str, Any], manifest: dict[str, Any], clone: P
         if pid in manifest["dish_parts"] and not part.get("fits_seats"):
             errs.append(f"part {pid}: listed as a dish but declares no fits_seats")
         out[pid] = {"path": paths[pid], "data": shown.stdout}
+    if not errs:
+        samples, sample_errs = _dish_samples(clone, commit, set(manifest["dish_parts"]))
+        out.update(samples)
+        errs += sample_errs
+    return out, errs
+
+
+def _dish_samples(clone: Path, commit: str, dishes: set[str]) -> tuple[dict[str, dict], list[str]]:
+    """{"samples/<sample_id>": {path, data}} for every samples/<sample_id>.yml at the commit whose part_id
+    is a dish the rig may use. Other samples (material pieces, other rigs' dishes) are not installed."""
+    listing = _git(clone, "ls-tree", "--name-only", commit, f"{SAMPLES}/")
+    if listing is None or listing.returncode != 0:
+        return {}, [f"hardware_library {clone}: cannot list {SAMPLES}/ at {commit}"]
+    out, errs = {}, []
+    for p in sorted(listing.stdout.decode().splitlines()):
+        name = p.rsplit("/", 1)[-1]
+        if not name.endswith(".yml"):
+            continue
+        shown = _git(clone, "show", f"{commit}:{p}")
+        if shown is None or shown.returncode != 0:
+            errs.append(f"sample {p}: cannot read at {commit[:12]}")
+            continue
+        try:
+            s = yaml.safe_load(shown.stdout)
+        except yaml.YAMLError as e:
+            errs.append(f"sample {p}: not YAML ({e})")
+            continue
+        if not isinstance(s, dict) or s.get("part_id") not in dishes:
+            continue
+        sid = s.get("sample_id")
+        if not (isinstance(sid, str) and SAMPLE_ID.match(sid) and f"{sid}.yml" == name):
+            errs.append(f"sample {p}: sample_id {sid!r} does not name its file")
+            continue
+        out[f"{SAMPLES}/{sid}"] = {"path": p, "data": shown.stdout}
     return out, errs
 
 
@@ -130,9 +169,13 @@ def sidecar_text(rig_id: str, manifest_path: Path, manifest_bytes: bytes, commit
              f"manifest_sha256: {_sha256(manifest_bytes)}",
              f"pancakebatter_commit: {pancakebatter_commit}",
              f"installed: {dt.datetime.now().astimezone().isoformat(timespec='seconds')}"]
-    for pid in sorted(parts):
+    for pid in sorted(k for k in parts if not k.startswith(f"{SAMPLES}/")):
         lines.append(f"parts.{pid}.path: {parts[pid]['path']}")
         lines.append(f"parts.{pid}.sha256: {_sha256(parts[pid]['data'])}")
+    for key in sorted(k for k in parts if k.startswith(f"{SAMPLES}/")):
+        sid = key.split("/", 1)[1]
+        lines.append(f"samples.{sid}.path: {parts[key]['path']}")
+        lines.append(f"samples.{sid}.sha256: {_sha256(parts[key]['data'])}")
     return "\n".join(lines) + "\n"
 
 
@@ -145,10 +188,12 @@ def install(rig_id: str, parts: dict[str, dict], sidecar: str, dest_dir: Path = 
             shutil.rmtree(d)
     tmp.mkdir(mode=0o755)
     for pid, p in parts.items():
-        (tmp / f"{pid}.yml").write_bytes(p["data"])
+        f = tmp / f"{pid}.yml"
+        f.parent.mkdir(mode=0o755, exist_ok=True)
+        f.write_bytes(p["data"])
     (tmp / SIDECAR).write_text(sidecar)
-    for f in tmp.iterdir():
-        os.chmod(f, 0o644)
+    for f in tmp.rglob("*"):
+        os.chmod(f, 0o755 if f.is_dir() else 0o644)
         if os.geteuid() == 0:
             os.chown(f, 0, 0)
     os.chmod(tmp, 0o755)
@@ -183,7 +228,8 @@ def check(rig_id: str, parts: dict[str, dict], dest_dir: Path = DEST_DIR) -> lis
             problems.append(f"{f} not installed")
         elif f.read_bytes() != p["data"]:
             problems.append(f"{f} differs from hardware_library {p['path']} at the pinned commit")
-    extra = sorted(f.name for f in d.iterdir() if f.name != SIDECAR and f.name[:-4] not in parts)
+    installed = (str(f.relative_to(d)) for f in d.rglob("*") if f.is_file() and f.name != SIDECAR)
+    extra = sorted(x for x in installed if not (x.endswith(".yml") and x[:-4] in parts))
     problems += [f"{d / x} installed but not pinned" for x in extra]
     if not (d / SIDECAR).is_file():
         problems.append(f"{d / SIDECAR} missing")
