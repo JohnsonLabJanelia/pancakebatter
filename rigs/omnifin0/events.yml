@@ -195,3 +195,29 @@ events:
       projector came up without it. Not a picture setting: rig.yml projection_paths.main.projector_operation
       (outside the physical digest). No RS-232 read exists for it. No Citrus or Orange session ran in the
       window (recordings frozen for the clock watcher's 24 h criterion).
+  - event_id: e10
+    kind: setting_changed
+    item: light_arrays.ir_850nm             # host config light-array-1 (PDU outlet 7) and light-array-2 (outlet 8)
+    setting: diffuser_layers
+    old: 1
+    new: 2
+    at_precision: window
+    not_before: "2026-12-08T22:45:00Z"      # Jeremy's approximate start, relayed by orange
+    not_after: "2026-12-08T22:52:00Z"       # Jeremy's approximate end, relayed by orange
+    recorded_at: "2026-12-08"
+    by: Jeremy Delahanty
+    method: >-
+      a second diffuser layer laid over both IR illuminators, on top of the existing diffuser (light-array-1
+      and light-array-2 together)
+    reason: >-
+      temporary, for the frosted dishes (palm2_frosted, sandblasted underside; rev 19
+      frosted_dish_on_solid_shelf), which pass far more IR to the cameras. Jeremy will remove it when the
+      frosted dishes are not in use, which will be a new event.
+    evidence: >-
+      The frosted G1 empty background (2026_12_08_17_37_30) had 42-72% of dish pixels at or above 250 DN,
+      against 0.1-2% on kenji (gel_in_dish) the day before with the same camera preset (orange, 2026-12-08).
+      The window bounds are Jeremy's approximate times as relayed by orange, not a read. The effect of the
+      second layer is not measured yet; orange will report it from the next registration and background.
+      Camera preset for frosted runs: 100_cam4_ptp_fourcam_frosted_20261208 (a focus-only change), digest
+      sha256:989a355490ff1eda54e185550848405818fb19d633c33d2922377354f7033701 (final, orange 2026-12-09). The IR illuminators are not in
+      rig.yml, so this is not a rig_geometry_revision change.
