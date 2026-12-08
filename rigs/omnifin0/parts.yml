@@ -6,11 +6,12 @@ schema:
   name: rig_parts
   version: 1
 rig_id: omnifin0
-hardware_library_commit: 099eb8a03b7c7df944676cfe8718a6549f208f97   # main, PR #20 merge (includes PR #19 c4af146: palm3 flat_rest)
+hardware_library_commit: 014c5ea5cddbe0b239cd41475b0a0b19bd4d076e   # main, PR #21 merge (palm2_frosted)
 dish_parts:
   - tank.fish_imaging.palm1
   - tank.fish_imaging.palm2
   - tank.fish_imaging.palm3
+  - tank.fish_imaging.palm2_frosted
 evidence:
   note: >-
     Installed copy, not a checkout (Jeremy, 2026-12-01): consumers (Citrus at START) read dish and support
@@ -23,5 +24,9 @@ evidence:
     parts/ only palm3's part.yml changed; PR #20's samples/ is not installed. flat_rest alone does not make palm3
     pass Citrus START in gel_in_dish_on_solid_shelf: that screen is the Ø80 gel disc, which a 30.3 mm lane cannot
     carry, and the kenji calibration is keyed to palm2. The lane's rotation must be registered each session.
+    2026-12-07 (rev 19): bumped to 014c5ea (PR #21 merge) for tank.fish_imaging.palm2_frosted, the palm2 copies
+    with a sandblasted underside screen used by frosted_dish_on_solid_shelf. Since 099eb8a, under parts/ only
+    that part.yml was added; PR #21's samples/ (palm2f-c1..c4) is not installed. Citrus refuses START in that
+    configuration unless this part is installed.
   declared_by: Jeremy, via pancake-batter
-  declared_at: "2026-12-06"
+  declared_at: "2026-12-07"
