@@ -10,7 +10,9 @@
       "rsync_move.sh": "<sha256>",
       "rsync_targets.json": "<sha256>",
       "transfer_completion_marker.py": "<sha256>",
-      "transfer_result_jsonl.py": "<sha256>"
+      "transfer_result_jsonl.py": "<sha256>",
+      "recording_transfer_v2.py": "<sha256>",
+      "_recording_transfer_install.py": "<sha256>"
     }
   },
   "krb5_ccache": "FILE:/var/lib/pancake-transfer/krb5cc",

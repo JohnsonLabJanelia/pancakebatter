@@ -15,8 +15,11 @@ Environment=KRB5CCNAME=FILE:/var/lib/pancake-transfer/krb5cc
 ExecStart=/usr/bin/python3 -I @INSTALL_DIR@/pancake_transfer.py --config /etc/pancake-transfer/config.json run
 Restart=on-failure
 RestartSec=30
-# On stop the running copy is allowed to finish; after this the job is marked interrupted at next start.
-TimeoutStopSec=15min
+# Stop: SIGTERM reaches only the service (KillMode=mixed), which interrupts the copy with SIGINT (the sealer
+# keeps verified files and resumes on the next attempt), keeps logging while it exits, and SIGKILLs it after
+# drain_s (120 s). The job ends failed/interrupted; approving it again resumes.
+KillMode=mixed
+TimeoutStopSec=5min
 UMask=0022
 
 # Out of the acquisition pipeline's way (a copy shares PCIe bridge 20 with camera card A).

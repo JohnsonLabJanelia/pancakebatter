@@ -38,7 +38,8 @@ MIB = 1 << 20
 
 STATES = ("queued", "awaiting_approval", "blocked", "running", "verifying", "completed", "failed", "refused")
 TERMINAL = ("completed", "failed", "refused")
-SERVICE_STATES = ("starting", "running", "rotated", "stopping")
+SERVICE_STATES = ("starting", "running", "rotated", "draining", "stopping")
+CONTROL_DIR = "_citrus_transfer"   # the sealer's control folder inside each destination recording folder
 BLOCKED_BY = (
     "hold_file",            # the HOLD file exists
     "citrus_open",          # Citrus's local-control socket exists
@@ -71,9 +72,7 @@ FAILURE_CODES = (
 KINDS = ("fish", "fish_free_gate", "fish_free_test", "calibration", "other")
 RECORDING_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 DEST_CLASS = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-# rsync --info=progress2: "  1,234,567,890  42%   85.21MB/s    0:03:10"
-PROGRESS = re.compile(r"^\s*([\d,]+)\s+(\d{1,3})%\s+([\d.]+)([kKMGT]?B)/s\s+(\d+):(\d\d):(\d\d)")
-RATE_UNITS = {"B": 1, "kB": 1e3, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+BUILD_FILE = Path(__file__).resolve().with_name("BUILD")   # written by the installer: the pancakebatter commit
 
 
 class ConfigError(Exception):
@@ -130,6 +129,10 @@ CONFIG_DEFAULTS: dict[str, Any] = {
     "heartbeat_s": 10.0,
     "stall_after_s": 120.0,
     "log_max_bytes": 16 * MIB,
+    "log_keep": 5,
+    "resend_finished": 20,
+    "ticket_check_s": 60.0,
+    "drain_s": 120.0,
     "verify": "quick",
     "completion_marker": "_citrus_transfer_complete.json",
 }
@@ -179,12 +182,14 @@ def validate_config(doc: Any) -> dict[str, Any]:
 
 class EventLog:
     """Append-only JSONL, one line per event, flushed and fsynced before emit() returns. seq restarts at 1
-    with every process. Rotation renames the file to <name>.1 (replacing the previous .1)."""
+    with every process. Rotation shifts <name>.1 ... <name>.<keep-1> up by one and renames the file to .1."""
 
-    def __init__(self, path: Path, clock: Callable[[], datetime] = utcnow, max_bytes: int = 16 * MIB):
+    def __init__(self, path: Path, clock: Callable[[], datetime] = utcnow, max_bytes: int = 16 * MIB,
+                 keep: int = 5):
         self.path = Path(path)
         self.clock = clock
         self.max_bytes = max_bytes
+        self.keep = keep
         self.seq = 0
         self.last_write: datetime | None = None
         self.opened_day: str | None = None
@@ -216,41 +221,73 @@ class EventLog:
         return size > self.max_bytes or (self.opened_day is not None and day != self.opened_day)
 
     def rotate(self) -> bool:
-        """Rename to .1. True when there was a file to rotate."""
+        """Shift the old generations and rename to .1. True when there was a file to rotate."""
         try:
             if self.path.stat().st_size == 0:
                 return False
         except FileNotFoundError:
             return False
-        os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+        gen = lambda n: self.path.with_name(f"{self.path.name}.{n}")
+        for n in range(self.keep - 1, 0, -1):
+            if gen(n).exists():
+                os.replace(gen(n), gen(n + 1))
+        os.replace(self.path, gen(1))
         self.opened_day = None
         return True
 
 
 # ---------------------------------------------------------------- gates
 
-def citrus_running(events_path: Path) -> bool:
-    """True when the newest arena_state_changed per arena says running, or an experiment is active without a
-    terminal event after it. Raises OSError/ValueError when the log can't be read (the caller fails closed)."""
-    arenas: dict[str, bool] = {}
-    active = False
-    with open(events_path, encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            ev = json.loads(line)
-            kind = ev.get("event")
-            if kind == "arena_state_changed":
-                arenas[str(ev.get("arena_id"))] = ev.get("running") is True
-            elif kind == "experiment_active":
-                active = True
-            elif kind == "experiment_terminal":
-                active = False
-            elif kind == "citrus_process" and ev.get("state") == "started":
-                arenas.clear()
-                active = False
-    return active or any(arenas.values())
+class CitrusLog:
+    """Follows Citrus's local-control event log from the last offset (it has reached hundreds of MB before
+    Citrus rotated it). running() is True when the newest arena_state_changed per arena says running, or an
+    experiment is active without a terminal event after it. A new inode or a shorter file starts over; only
+    complete lines are read. A malformed line raises ValueError every time (the caller fails closed) until
+    Citrus starts a new file."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._reset(None)
+
+    def _reset(self, ino: int | None) -> None:
+        self.ino, self.offset, self.bad = ino, 0, False
+        self.arenas: dict[str, bool] = {}
+        self.active = False
+
+    def running(self) -> bool:
+        st = self.path.stat()
+        if st.st_ino != self.ino or st.st_size < self.offset:
+            self._reset(st.st_ino)
+        if self.bad:
+            raise ValueError(f"{self.path}: malformed line")
+        with open(self.path, "rb") as fh:
+            fh.seek(self.offset)
+            data = fh.read()
+        end = data.rfind(b"\n") + 1
+        for raw in data[:end].splitlines():
+            line = raw.strip()
+            if line:
+                try:
+                    self._apply(json.loads(line))
+                except ValueError:
+                    self.bad = True
+                    raise
+        self.offset += end
+        return self.active or any(self.arenas.values())
+
+    def _apply(self, ev: Any) -> None:
+        if not isinstance(ev, dict):
+            raise ValueError("not an object")
+        kind = ev.get("event")
+        if kind == "arena_state_changed":
+            self.arenas[str(ev.get("arena_id"))] = ev.get("running") is True
+        elif kind == "experiment_active":
+            self.active = True
+        elif kind == "experiment_terminal":
+            self.active = False
+        elif kind == "citrus_process" and ev.get("state") == "started":
+            self.arenas.clear()
+            self.active = False
 
 
 def recording_activity(data_root: Path, globs: list[str], newest: int, window_s: float, now: float) -> bool:
@@ -269,17 +306,17 @@ def recording_activity(data_root: Path, globs: list[str], newest: int, window_s:
     return False
 
 
-def rig_gates(cfg: dict[str, Any], now: float | None = None) -> list[str]:
+def rig_gates(cfg: dict[str, Any], citrus: CitrusLog | None = None, now: float | None = None) -> list[str]:
     """The rig-idle gates, failing closed: any reason not to start or keep a transfer quiet."""
     now = time.time() if now is None else now
+    citrus = citrus or CitrusLog(Path(cfg["citrus_events"]))
     out: list[str] = []
     try:
         if Path(cfg["hold_file"]).exists():
             out.append("hold_file")
         if Path(cfg["citrus_socket"]).exists():
             out.append("citrus_open")
-        ev = Path(cfg["citrus_events"])
-        if ev.exists() and citrus_running(ev):
+        if citrus.path.exists() and citrus.running():
             out.append("citrus_running")
         if Path(cfg["orange_socket"]).exists():
             out.append("orange_open")
@@ -328,16 +365,38 @@ def tool_pin_ok(tool: dict[str, Any]) -> bool:
         return False
 
 
-def parse_progress(text: str) -> dict[str, Any] | None:
-    """The newest rsync --info=progress2 line in text: bytes_done, percent, rate_bytes_per_s, eta_s."""
-    for line in reversed(re.split(r"[\r\n]", text)):
-        m = PROGRESS.match(line)
-        if m:
-            done, pct, rate, unit, h, mi, s = m.groups()
-            return {"bytes_done": int(done.replace(",", "")), "percent": int(pct),
-                    "rate_bytes_per_s": int(float(rate) * RATE_UNITS.get(unit, 1)),
-                    "eta_s": int(h) * 3600 + int(mi) * 60 + int(s)}
-    return None
+def destination_bytes(dest: Path) -> int | None:
+    """Bytes at the destination so far, from the parent-recording-v2 sealer's control folder: every file in
+    its journal (copied and verified, this attempt or an earlier one) plus the part files being copied now.
+    None before the sealer has created the folder."""
+    control = dest / CONTROL_DIR
+    if not control.is_dir():
+        return None
+    total = 0
+    try:
+        with open(control / "journal.jsonl", encoding="utf-8") as fh:
+            for line in fh:
+                if line.endswith("\n") and line.strip():
+                    total += int(json.loads(line)["size_bytes"])
+    except FileNotFoundError:
+        pass
+    except (ValueError, KeyError, TypeError):
+        return None
+    parts = control / "parts"
+    if parts.is_dir():
+        for f in parts.iterdir():
+            try:
+                total += f.lstat().st_size
+            except FileNotFoundError:
+                pass
+    return total
+
+
+def read_build() -> str:
+    try:
+        return BUILD_FILE.read_text().strip() or "unknown"
+    except OSError:
+        return "unknown"
 
 
 # ---------------------------------------------------------------- requests and holds
@@ -403,9 +462,10 @@ ROW_KEYS = ("recording_id", "dest_class", "kind", "state", "blocked_by", "refuse
             "destination_marker_written", "source_retained", "source_present", "overlap_now", "overlap_alarm")
 
 
-def new_row(recording_id: str, dest_class: str | None, kind: str | None, now: datetime) -> dict[str, Any]:
+def new_row(recording_id: str | None, dest_class: str | None, kind: str | None, now: datetime,
+            state: str) -> dict[str, Any]:
     row = {k: None for k in ROW_KEYS}
-    row.update(recording_id=recording_id, dest_class=dest_class, kind=kind, blocked_by=[], attempt=0,
+    row.update(recording_id=recording_id, dest_class=dest_class, kind=kind, state=state, blocked_by=[], attempt=0,
                requested_at_utc=iso_ms(now), stalled=False, stall_count=0, overlap_now=False,
                overlap_alarm=False)
     return row
@@ -425,7 +485,12 @@ class Service:
         self.work = self.state / "work"
         for d in (self.jobs_dir, self.work):
             d.mkdir(parents=True, exist_ok=True)
-        self.log = EventLog(Path(cfg["log_dir"]) / "events.jsonl", clock, cfg["log_max_bytes"])
+        self.log = EventLog(Path(cfg["log_dir"]) / "events.jsonl", clock, cfg["log_max_bytes"], cfg["log_keep"])
+        self.citrus = CitrusLog(Path(cfg["citrus_events"]))
+        self.gates: list[str] = []
+        self.ticket: bool | None = None
+        self.ticket_at: datetime | None = None
+        self.process = {"pid": os.getpid(), "started_at_utc": iso_ms(clock()), "build": read_build()}
         self.rows: dict[str, dict[str, Any]] = {}
         self.extra: dict[str, dict[str, Any]] = {}   # per job, never logged: source, scratch_name, progress time
         self.proc: Any = None
@@ -434,6 +499,7 @@ class Service:
         self.last_service: dict[str, Any] | None = None
         self.last_service_at: datetime | None = None
         self.stop_requested = False
+        self.drain_since: datetime | None = None
 
     # -- persistence
     def _save(self, key: str) -> None:
@@ -464,8 +530,22 @@ class Service:
                 self.log.emit("transfer_state_changed", **row)
 
     def resend_all(self) -> None:
-        for key in sorted(self.rows):
+        """Every job not finished, plus the newest resend_finished finished ones."""
+        live = [k for k, r in self.rows.items() if r["state"] not in TERMINAL]
+        done = sorted((k for k, r in self.rows.items() if r["state"] in TERMINAL),
+                      key=lambda k: (self.rows[k]["finished_at_utc"] or "", k))
+        keep = done[-self.cfg["resend_finished"]:] if self.cfg["resend_finished"] > 0 else []
+        for key in sorted(live + keep):
             self.log.emit("transfer_state_changed", **self.rows[key])
+
+    def refresh_gates(self) -> None:
+        self.gates = rig_gates(self.cfg, self.citrus)
+
+    def ticket_ok(self) -> bool | None:
+        now = self.clock()
+        if self.ticket_at is None or (now - self.ticket_at).total_seconds() >= self.cfg["ticket_check_s"]:
+            self.ticket, self.ticket_at = ticket_valid(self.cfg["krb5_ccache"], self.run_cmd), now
+        return self.ticket
 
     def service_row(self, state: str, force: bool = False) -> None:
         assert state in SERVICE_STATES
@@ -474,11 +554,11 @@ class Service:
             if row["state"] in backlog:
                 backlog[row["state"]] += 1
         kerb = any(d.get("kerberos") for d in self.cfg["destinations"].values())
-        body = {"state": state, "backlog": backlog,
-                "ticket": {"valid": ticket_valid(self.cfg["krb5_ccache"], self.run_cmd) if kerb else None},
+        body = {"state": state, **self.process, "backlog": backlog,
+                "ticket": {"valid": self.ticket_ok() if kerb else None},
                 "dest_free_bytes": {name: free_bytes(d["free_path"]) for name, d in
                                     sorted(self.cfg["destinations"].items())},
-                "rig_blocked_by": rig_gates(self.cfg)}
+                "rig_blocked_by": list(self.gates)}
         now = self.clock()
         due = self.last_service_at is None or (now - self.last_service_at).total_seconds() >= self.cfg["service_row_s"]
         # free space moves during every copy: it alone doesn't count as a change, the 30 s row carries it
@@ -493,9 +573,10 @@ class Service:
         now = self.clock()
         for p in sorted(self.spool.glob("*.json")):
             req, refused = read_request(p, self.cfg)
-            rid = req["recording_id"] if req else re.sub(r"[^A-Za-z0-9_.-]", "_", p.stem)[:128] or "unnamed"
+            rid = req["recording_id"] if req else None   # a bad request's file name is not a recording id
             dest = (req or {}).get("dest_class")
-            key = job_key(rid, dest or "none")
+            key = job_key(rid, dest or "none") if rid else \
+                "bad_request__" + hashlib.sha256(p.name.encode()).hexdigest()[:16] + f"_{int(now.timestamp())}"
             p.unlink()
             if key in self.rows and self.rows[key]["state"] not in TERMINAL:
                 continue   # already in flight: the resubmission adds nothing
@@ -504,15 +585,14 @@ class Service:
             if refused is None and held(self.cfg, rid, dest) is not False:
                 refused = "recording_held"
             prior = self.rows.get(key)
-            self.rows[key] = new_row(rid, dest, (req or {}).get("kind"), now)
-            if prior:
-                self.rows[key]["attempt"] = prior["attempt"]
-            self.extra[key] = {"scratch_name": (req or {}).get("scratch_name")}
-            self._save(key)
+            row = new_row(rid, dest, (req or {}).get("kind"), now, "refused" if refused else "awaiting_approval")
             if refused:
-                self._set(key, state="refused", refused_by=refused, finished_at_utc=iso_ms(now))
-            else:
-                self._set(key, state="awaiting_approval")
+                row.update(refused_by=refused, finished_at_utc=iso_ms(now))
+            if prior:
+                row["attempt"] = prior["attempt"]
+            self.rows[key] = {}
+            self.extra[key] = {"scratch_name": (req or {}).get("scratch_name")}
+            self._set(key, **row)
 
     def approvals_tick(self) -> None:
         if not self.approvals.is_dir():
@@ -533,10 +613,10 @@ class Service:
     def job_blockers(self, key: str) -> list[str]:
         row = self.rows[key]
         dest = self.cfg["destinations"][row["dest_class"]]
-        out = rig_gates(self.cfg)
+        out = list(self.gates)
         if out:
             return out   # the rig is busy: skip the costlier checks
-        if dest.get("kerberos") and ticket_valid(self.cfg["krb5_ccache"], self.run_cmd) is not True:
+        if dest.get("kerberos") and self.ticket_ok() is not True:
             out.append("ticket_invalid")
         if not tool_pin_ok(self.cfg["transfer_tool"]):
             out.append("tool_pin_mismatch")
@@ -551,7 +631,7 @@ class Service:
         return out
 
     def schedule(self) -> None:
-        if self.proc is not None:
+        if self.proc is not None or self.stop_requested:
             return
         for key in sorted(self.rows, key=lambda k: (self.rows[k]["approved_at_utc"] or "", k)):
             row = self.rows[key]
@@ -596,6 +676,7 @@ class Service:
         src = Path(self.cfg["data_root"]) / row["recording_id"]
         dest = self.cfg["destinations"][row["dest_class"]]
         dest_dir = dest["dest_dir"].replace("{scratch_name}", self.extra[key].get("scratch_name") or "")
+        self.extra[key]["dest_folder"] = str(Path(dest_dir) / row["recording_id"])   # --dest-parent
         result = self.work / f"{key}.result.jsonl"
         result.unlink(missing_ok=True)
         argv = [str(Path(self.cfg["transfer_tool"]["dir"]) / "rsync_move.sh"), str(src), dest["alias"], dest_dir,
@@ -605,7 +686,7 @@ class Service:
         if self.cfg["krb5_ccache"]:
             env["KRB5CCNAME"] = self.cfg["krb5_ccache"]
         self._launch(key, "transfer", argv, env)
-        self.extra[key].update(progress_at=iso_ms(self.clock()), last_bytes=0)
+        self.extra[key].update(progress_at=iso_ms(self.clock()), last_bytes=None, rate_at=None)
 
     def monitor(self) -> None:
         if self.proc is None:
@@ -614,25 +695,29 @@ class Service:
         row, extra = self.rows[key], self.extra[key]
         now = self.clock()
         changes: dict[str, Any] = {}
-        prog = None
-        if self.stage == "transfer":
-            try:
-                with open(self.work / f"{key}.transfer.log", "rb") as fh:
-                    fh.seek(0, os.SEEK_END)
-                    fh.seek(max(0, fh.tell() - 8192))
-                    prog = parse_progress(fh.read().decode(errors="replace"))
-            except OSError:
-                prog = None
-        if prog:
-            if prog["bytes_done"] != extra.get("last_bytes"):
-                extra.update(last_bytes=prog["bytes_done"], progress_at=iso_ms(now))
-            changes.update(prog)
+        done = destination_bytes(Path(extra["dest_folder"])) if self.stage == "transfer" else None
+        total = row["bytes_total"]
+        if done is not None:
+            if done != extra.get("last_bytes"):
+                last, last_at = extra.get("last_bytes"), parse_iso(extra.get("rate_at"))
+                if last is not None and last_at is not None and now > last_at and done > last:
+                    rate = int((done - last) / (now - last_at).total_seconds())
+                    changes["rate_bytes_per_s"] = rate
+                    changes["eta_s"] = int(max(0, (total or done) - done) / rate) if rate and total else None
+                extra.update(last_bytes=done, progress_at=iso_ms(now), rate_at=iso_ms(now))
+            changes["bytes_done"] = done
+            if total:
+                changes["percent"] = min(100, int(done * 100 / total))
+        # all bytes are at the destination: the sealer's final checks and the marker remain
+        if self.stage == "transfer" and total and done is not None and done >= total and row["state"] == "running":
+            changes["state"] = "verifying"
         idle = (now - parse_iso(extra["progress_at"])).total_seconds()
-        stalled = self.stage == "transfer" and idle >= self.cfg["stall_after_s"]
+        in_copy = self.stage == "transfer" and changes.get("state", row["state"]) == "running"
+        stalled = in_copy and idle >= self.cfg["stall_after_s"]
         if stalled and not row["stalled"]:
             changes["stall_count"] = row["stall_count"] + 1
         changes["stalled"] = stalled
-        overlap = [b for b in rig_gates(self.cfg) if b != "gate_check_failed"]
+        overlap = [b for b in self.gates if b != "gate_check_failed"]
         changes["overlap_now"] = bool(overlap)
         changes["overlap_alarm"] = row["overlap_alarm"] or bool(overlap)   # latched until the job ends
         code = self.proc.poll()
@@ -640,8 +725,8 @@ class Service:
             # progress rows: on a state-like change, or at most every service_row_s while bytes move
             last = extra.get("progress_row_at")
             due = last is None or (now - parse_iso(last)).total_seconds() >= self.cfg["service_row_s"]
-            significant = any(row[k] != changes[k] for k in ("stalled", "stall_count", "overlap_now", "overlap_alarm")
-                              if k in changes)
+            significant = any(row[k] != changes[k] for k in ("state", "stalled", "stall_count", "overlap_now",
+                                                             "overlap_alarm") if k in changes)
             if due or significant:
                 extra["progress_row_at"] = iso_ms(now)
                 self._set(key, **changes)
@@ -650,6 +735,11 @@ class Service:
             return
         stage = self.stage
         self.proc, self.running_key, self.stage = None, None, None
+        if self.stop_requested:
+            # we interrupted it: the sealer resumes on the next attempt (verified files are kept)
+            self._set(key, state="failed", failure_code="interrupted", finished_at_utc=iso_ms(now),
+                      **{k: v for k, v in changes.items() if k != "state"})
+            return
         if stage == "precheck":
             row.update(changes)
             if code != 0:
@@ -657,7 +747,8 @@ class Service:
             else:
                 self.start_copy(key)
             return
-        self._set(key, state="verifying", **changes)
+        changes["state"] = "verifying"
+        self._set(key, **changes)
         self.finish(key, code)
 
     def finish(self, key: str, code: int) -> None:
@@ -697,17 +788,20 @@ class Service:
             self.log.rotate()
             self.service_row("rotated", force=True)
             self.resend_all()
-        self.intake()
-        self.approvals_tick()
+        self.refresh_gates()   # once per tick: the service row, the scheduler and the overlap check share it
+        if not self.stop_requested:
+            self.intake()
+            self.approvals_tick()
         self.monitor()
         self.schedule()
-        self.service_row("running")
+        self.service_row("draining" if self.stop_requested else "running")
         if self.log.last_write is None or (self.clock() - self.log.last_write).total_seconds() >= self.cfg["heartbeat_s"]:
             self.log.emit("heartbeat")
 
     def startup(self) -> None:
         self.log.rotate()
         self.load()
+        self.refresh_gates()
         self.service_row("starting", force=True)
         self.resend_all()
 
@@ -720,17 +814,31 @@ class Service:
         while not self.stop_requested:
             self.tick()
             time.sleep(self.cfg["poll_s"])
+        self.drain()
+
+    def interrupt_child(self, sig: int) -> None:
+        try:
+            os.killpg(self.proc.pid, sig)   # its own session: rsync_move.sh and the sealer under it
+        except (ProcessLookupError, PermissionError, TypeError, AttributeError):
+            pass
+
+    def drain(self) -> None:
+        """Stop: interrupt a running stage (the sealer keeps verified files and resumes on retry), keep the log
+        alive while it exits, SIGKILL it after drain_s, then write stopping."""
+        self.stop_requested = True
         if self.proc is not None:
-            # let the running stage finish rather than leave a half copy; systemd's stop timeout bounds this
-            code = self.proc.wait()
-            key, stage = self.running_key, self.stage
-            self.proc, self.running_key, self.stage = None, None, None
-            if stage == "transfer":
-                self._set(key, state="verifying")
-                self.finish(key, code)
-            else:
-                self._set(key, state="failed", failure_code="interrupted", finished_at_utc=iso_ms(self.clock()))
+            self.interrupt_child(signal.SIGINT)
+            self.drain_since = self.clock()
+        while self.proc is not None:
+            if (self.clock() - self.drain_since).total_seconds() >= self.cfg["drain_s"]:
+                self.interrupt_child(signal.SIGKILL)
+            self.tick()
+            if self.proc is not None:
+                self.sleep(min(1.0, self.cfg["poll_s"]))
         self.service_row("stopping", force=True)
+
+    def sleep(self, s: float) -> None:
+        time.sleep(s)
 
 
 # ---------------------------------------------------------------- CLI

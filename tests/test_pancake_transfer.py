@@ -24,8 +24,22 @@ class FakeProc:
     """Stands in for the pre-check and rsync_move.sh. finish() decides when poll() returns."""
 
     def __init__(self, argv, stdout=None, **kw):
-        self.argv, self.code, self.out = argv, None, stdout.name if stdout else None
+        self.argv, self.code, self.out, self.pid = argv, None, stdout.name if stdout else None, None
         FakePopen.procs.append(self)
+
+    @property
+    def dest(self):
+        return Path(self.argv[3]) / Path(self.argv[1]).name   # --dest-parent
+
+    def progress(self, journal=(), part=0):
+        """What the parent-recording-v2 sealer leaves in <dest>/_citrus_transfer while it copies."""
+        c = self.dest / "_citrus_transfer"
+        (c / "parts").mkdir(parents=True, exist_ok=True)
+        (c / "journal.jsonl").write_text("".join(json.dumps({"size_bytes": n}) + "\n" for n in journal))
+        for f in (c / "parts").iterdir():
+            f.unlink()
+        if part:
+            (c / "parts" / "x.part").write_bytes(b"\0" * part)
 
     def poll(self):
         return self.code
@@ -40,7 +54,7 @@ class FakeProc:
     def finish(self, code=0, status="completed", marker=True, verify="quick"):
         if self.argv[0].endswith("rsync_move.sh"):
             res = Path(self.argv[self.argv.index("--result-jsonl") + 1])
-            dest = Path(self.argv[3]) / Path(self.argv[1]).name
+            dest = self.dest
             dest.mkdir(parents=True, exist_ok=True)
             mk = dest / "_citrus_transfer_complete.json"
             if marker:
@@ -138,11 +152,18 @@ class TransferTests(unittest.TestCase):
         self.assertTrue(copy.argv[0].endswith("rsync_move.sh"))
         self.assertEqual(copy.argv[1:4], [str(self.rec), "intake", str(self.root / "staging")])
         self.assertIn("--dest-parent", copy.argv)
-        copy.write("\r        500  50%   10.00MB/s    0:00:05")
+        self.assertEqual(self.row()["bytes_total"], 1000)
+        copy.progress(journal=[200])
+        self.svc.tick()
+        copy.progress(journal=[200], part=300)
         self.clock.advance(31)
         self.svc.tick()
         self.assertEqual((self.row()["bytes_done"], self.row()["percent"]), (500, 50))
-        self.assertEqual(self.row()["rate_bytes_per_s"], 10_000_000)
+        self.assertEqual(self.row()["rate_bytes_per_s"], 9)     # 300 bytes in 31 s
+        self.assertEqual(self.row()["eta_s"], 55)
+        copy.progress(journal=[200, 800])
+        self.svc.tick()
+        self.assertEqual(self.row()["state"], "verifying")       # every byte there; the sealer's checks remain
         copy.finish(0)
         self.svc.tick()
         r = self.row()
@@ -193,7 +214,10 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(got["r1__none"], ("refused", "no_destination"))
         self.assertEqual(got["2026_12_09_99_99_99__staging"], ("refused", "source_missing"))
         self.assertEqual(got["2026_12_09_11_06_13__elsewhere"], ("refused", "unknown_destination"))
-        self.assertEqual(got["junk__none"], ("refused", "bad_request"))
+        bad = [r for r in self.svc.rows.values() if r["refused_by"] == "bad_request"]
+        self.assertEqual([r["recording_id"] for r in bad], [None])     # a file name is not a recording id
+        for f in (Path(self.cfg["state_dir"]) / "jobs").glob("*.json"):
+            self.assertIsNotNone(json.loads(f.read_text())["row"]["state"])
         self.assertEqual(list(Path(self.cfg["spool_dir"]).glob("*.json")), [])
 
     def test_the_holds_list_keeps_a_recording_off_staging(self):
@@ -306,18 +330,23 @@ class TransferTests(unittest.TestCase):
         FakePopen.procs[0].finish(0)
         self.svc.tick()
         copy = FakePopen.procs[1]
-        copy.write("\r        100  10%    1.00MB/s    0:01:00")
+        copy.progress(part=100)
         self.svc.tick()
         self.clock.advance(121)
         self.svc.tick()
         self.assertTrue(self.row()["stalled"])
         self.assertEqual(self.row()["stall_count"], 1)
-        copy.write("\r        200  20%    1.00MB/s    0:00:50")
+        copy.progress(part=200)
         self.svc.tick()
         self.assertFalse(self.row()["stalled"])
         self.clock.advance(121)
         self.svc.tick()
         self.assertEqual(self.row()["stall_count"], 2)
+        copy.progress(journal=[1000])            # verifying: quiet is expected, not a stall
+        self.svc.tick()
+        self.clock.advance(600)
+        self.svc.tick()
+        self.assertEqual((self.row()["state"], self.row()["stalled"], self.row()["stall_count"]), ("verifying", False, 2))
 
     # ---- failures and retries
     def test_precheck_failure_then_reapproval_retries(self):
@@ -398,10 +427,85 @@ class TransferTests(unittest.TestCase):
         with self.assertRaisesRegex(pt.ConfigError, "unknown keys"):
             pt.validate_config({**{k: self.cfg[k] for k in pt.CONFIG_KEYS}, "surprise": 1})
 
-    def test_parse_progress(self):
-        self.assertEqual(pt.parse_progress("x\r  1,234,567  42%   85.21MB/s    0:03:10\r"),
-                         {"bytes_done": 1234567, "percent": 42, "rate_bytes_per_s": 85210000, "eta_s": 190})
-        self.assertIsNone(pt.parse_progress("sending incremental file list\n"))
+    def test_destination_bytes(self):
+        d = self.root / "d"
+        self.assertIsNone(pt.destination_bytes(d))
+        (d / "_citrus_transfer" / "parts").mkdir(parents=True)
+        (d / "_citrus_transfer" / "journal.jsonl").write_text('{"size_bytes": 5}\n{"size_bytes": 7}\n{"size_b')
+        (d / "_citrus_transfer" / "parts" / "a.part").write_bytes(b"123")
+        self.assertEqual(pt.destination_bytes(d), 15)      # the half-written last line is not counted yet
+
+    def test_service_rows_name_the_process(self):
+        ev = [e for e in self.events() if e["event"] == "service_state"][0]
+        self.assertEqual(ev["pid"], os.getpid())
+        self.assertEqual(ev["started_at_utc"], "2026-12-09T20:00:00.123Z")
+        self.assertIsInstance(ev["build"], str)
+
+    def test_stop_interrupts_the_copy_keeps_logging_and_ends_clean(self):
+        self.submit()
+        self.svc.tick()
+        self.approve()
+        self.svc.tick()
+        FakePopen.procs[0].finish(0)
+        self.svc.tick()
+        copy, sent = FakePopen.procs[1], []
+
+        def interrupt(sig):
+            sent.append(sig)
+        self.svc.interrupt_child = interrupt
+        waits = iter(range(3))
+
+        def sleep(_s):
+            self.clock.advance(11)
+            if next(waits) == 2:
+                copy.finish(130, status="failed")
+        self.svc.sleep = sleep
+        self.svc.drain()
+        import signal
+        self.assertEqual(sent[0], signal.SIGINT)
+        self.assertEqual((self.row()["state"], self.row()["failure_code"]), ("failed", "interrupted"))
+        ev = self.events()
+        self.assertIn("heartbeat", [e["event"] for e in ev])
+        self.assertIn("draining", [e.get("state") for e in ev if e["event"] == "service_state"])
+        self.assertEqual((ev[-1]["event"], ev[-1]["state"]), ("service_state", "stopping"))
+        self.approve()                       # a retry is allowed; the sealer resumes from its journal
+        svc = self.svc
+        svc.stop_requested = False
+        svc.tick()
+        self.assertEqual(self.row()["state"], "running")
+
+    def test_drain_kills_after_the_timeout(self):
+        self.submit()
+        self.svc.tick()
+        self.approve()
+        self.svc.tick()
+        pre, sent = FakePopen.procs[0], []
+        self.svc.interrupt_child = lambda sig: sent.append(sig) or (sig == 9 and pre.finish(-9))
+        self.svc.sleep = lambda _s: self.clock.advance(30)
+        self.svc.drain()
+        self.assertEqual(sent[0], 2)
+        self.assertIn(9, sent)
+        self.assertEqual(self.row()["failure_code"], "interrupted")
+
+    def test_resend_is_bounded_to_live_jobs_and_the_newest_finished(self):
+        self.cfg["resend_finished"] = 2
+        for i in range(4):
+            self.submit(rid=f"missing_{i}")      # refused (source_missing): finished
+            self.clock.advance(1)
+            self.svc.tick()
+        self.submit()
+        self.svc.tick()
+        svc2 = pt.Service(self.cfg, clock=self.clock, popen=FakePopen(), run=Run())
+        svc2.startup()
+        sent = [e["recording_id"] for e in self.events() if e["event"] == "transfer_state_changed"]
+        self.assertEqual(sorted(sent), ["2026_12_09_11_06_13", "missing_2", "missing_3"])
+
+    def test_rotation_keeps_generations(self):
+        for _ in range(7):
+            self.svc.log.rotate()
+            self.svc.log.emit("heartbeat")
+        logs = sorted(p.name for p in (self.root / "log").iterdir())
+        self.assertEqual(logs, ["events.jsonl"] + [f"events.jsonl.{n}" for n in range(1, 6)])
 
     def test_cli_submit_and_approve(self):
         cfgf = self.root / "config.json"
@@ -414,5 +518,74 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.row()["state"], "running")
 
 
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "pancake_transfer_events.sample.jsonl"
+
+
+def sample_log() -> str:
+    """A deterministic log for consumers (mhs-helper's transfers table): start, one fish job from request to
+    completed, a fish-free gate refused for staging, a restart, a size rotation. Rewrite the fixture with
+    `python3 tests/test_pancake_transfer.py --write-fixture` after a deliberate change."""
+    t = TransferTests("test_event_envelope_seq_and_times")
+    real_free = pt.free_bytes
+    pt.free_bytes = lambda path: 50_000_000_000_000
+    try:
+        t.setUp()
+        try:
+            def fresh():
+                svc = pt.Service(t.cfg, clock=t.clock, popen=FakePopen(), run=Run())
+                svc.process = {"pid": 4242, "started_at_utc": pt.iso_ms(t.clock()), "build": "sample"}
+                return svc
+            (t.root / "log" / "events.jsonl").unlink()
+            t.svc = fresh()
+            t.svc.startup()
+            t.submit()
+            t.submit(dest="staging", kind="fish_free_gate", rid="2026_12_09_10_00_00")
+            t.clock.advance(5)
+            t.svc.tick()
+            t.approve()
+            t.clock.advance(5)
+            t.svc.tick()
+            FakePopen.procs[0].finish(0)
+            t.clock.advance(5)
+            t.svc.tick()
+            copy = FakePopen.procs[1]
+            for n in (300, 600):
+                copy.progress(part=n)
+                t.clock.advance(31)
+                t.svc.tick()
+            copy.progress(journal=[1000])
+            t.clock.advance(5)
+            t.svc.tick()
+            copy.finish(0)
+            t.clock.advance(5)
+            t.svc.tick()
+            t.clock.advance(11)
+            t.svc.tick()                        # heartbeat
+            t.svc.service_row("stopping", force=True)
+            t.clock.advance(60)
+            t.svc = fresh()
+            t.svc.startup()                     # rotation at start; seq restarts; full resend
+            t.svc.log.max_bytes = 1
+            t.clock.advance(5)
+            t.svc.tick()                        # rotated
+            logs = sorted((t.root / "log").glob("events.jsonl*"), key=lambda q: q.name, reverse=True)
+            return "".join(q.read_text() for q in logs)
+        finally:
+            t.tearDown()
+    finally:
+        pt.free_bytes = real_free
+
+
+class FixtureTests(unittest.TestCase):
+    def test_the_sample_log_fixture_matches_the_code(self):
+        self.assertEqual(FIXTURE.read_text(), sample_log())
+
+
 if __name__ == "__main__":
-    unittest.main()
+    import sys
+    if sys.argv[1:] == ["--write-fixture"]:
+        FIXTURE.parent.mkdir(exist_ok=True)
+        FIXTURE.write_text(sample_log())
+        print(f"wrote {FIXTURE}")
+    else:
+        unittest.main()
