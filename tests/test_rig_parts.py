@@ -95,9 +95,6 @@ class RigPartsTests(unittest.TestCase):
         self.assertFalse(d.exists())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def _commit_samples(self, samples):
         d = self.clone / "samples"
         d.mkdir(exist_ok=True)
@@ -134,3 +131,7 @@ if __name__ == "__main__":
     def test_a_dish_copy_whose_id_does_not_name_its_file_is_refused(self):
         m = self._commit_samples({"palm1-c2.yml": {"sample_id": "palm1-c1", "part_id": "tank.fish_imaging.palm1"}})
         self.assertTrue(any("does not name its file" in e for e in rp.resolve("omnifin0", DOC, m, self.clone)[1]))
+
+
+if __name__ == "__main__":
+    unittest.main()
