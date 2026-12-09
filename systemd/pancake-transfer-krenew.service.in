@@ -1,0 +1,19 @@
+# Rendered by the pancake-transfer installer (@USER@, @GROUP@ are filled in). docs/pancake_transfer.md.
+# Keeps the domain user's FILE ccache renewed. The ticket itself comes from a person: weekly
+#   sudo -u <domain user> env KRB5CCNAME=FILE:/var/lib/pancake-transfer/krb5cc kinit -r 7d <principal>
+[Unit]
+Description=pancake-transfer: renew the transfer user's Kerberos ticket (krenew)
+Before=pancake-transfer.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@GROUP@
+# -K 60: wake every 60 min and renew before expiry.
+ExecStart=/usr/bin/krenew -K 60 -k FILE:/var/lib/pancake-transfer/krb5cc
+Restart=on-failure
+RestartSec=10min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/pancake-transfer

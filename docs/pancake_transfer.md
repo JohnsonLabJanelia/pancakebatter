@@ -1,0 +1,120 @@
+# pancake-transfer: recordings off the rig host, between recordings
+
+`pancake_transfer.py` is a small host service that copies finished recording folders from the rig host's
+data disk to the lab share (staging, where Palette's intake picks them up, or a scratch folder), one at a
+time, and only while the rig is idle. It replaces running Citrus's `transfer_as_domain_user.sh` by hand.
+
+**Status: phase 1, not installed.** Every job waits for a person to approve it.
+
+## How it works
+
+1. **Request.** Orange's runner (or `pancake_transfer.py submit`) writes
+   `spool_dir/<recording_id>__<dest_class>.json`:
+
+   ```json
+   {"schema_id": "pancakebatter.transfer.request", "schema_version": 1,
+    "recording_id": "2026_12_09_11_06_13", "dest_class": "staging", "kind": "fish"}
+   ```
+
+   `kind` is one of `fish`, `fish_free_gate`, `fish_free_test`, `calibration`, `other`. A scratch
+   destination whose `dest_dir` contains `{scratch_name}` also needs `scratch_name`.
+2. **Checks at intake.** The service refuses a request with no destination, an unknown destination, a
+   kind the destination doesn't take (fish-free gates and tests go to scratch only; staging takes
+   `fish`), a recording held off that destination by the holds file, a missing source folder, or a
+   recording already completed there. Refused jobs stay refused; a new request starts a new job.
+3. **Approval (phase 1).** Valid jobs wait in `awaiting_approval` until
+   `pancake_transfer.py approve <recording_id> <dest_class>`. A failed job can be approved again (the
+   attempt count goes up).
+4. **Gates.** An approved job starts only when all of these are clear; otherwise it is `blocked`, with
+   the reasons in `blocked_by`. While a rig gate (the first four) is closed, no job starts:
+   - the HOLD file (`/run/pancakebatter/hold`) is absent;
+   - Citrus's local-control socket is absent, and its event log shows no running arena or active experiment;
+   - Orange's local-control socket is absent (there is no status query yet, so an open Orange blocks);
+   - no recording file (`Cam*_*.csv`, `*.jsonl`, `external_recorder/**/*.mp4`) in the two newest
+     folders under `data_root` changed in the last 60 s;
+   - the Kerberos ticket is valid (for destinations with `kerberos: true`), the pinned transfer tool
+     matches its sha256 pins, and the destination has the source size plus 5 % free.
+
+   A gate that can't be evaluated counts as closed (`gate_check_failed`).
+5. **Copy.** First Orange's read-only pre-check (`check_recording_transfer_source.sh`), then the pinned
+   `rsync_move.sh <source> <alias> <dest_dir> --dest-parent --verify quick --completion-marker
+   _citrus_transfer_complete.json --result-jsonl <work file>`, with the default profile
+   parent-recording-v2, which always keeps the source.
+6. **Verify.** The job completes only when rsync_move.sh exits 0, its result record says `completed` with
+   a verify mode, and the destination marker exists. The source folder is never deleted by this service.
+
+If a recording starts while a copy runs, the copy continues and the row raises `overlap_now` and the
+latched `overlap_alarm`. Orange should refuse START while a transfer runs (`running` rows), until a gate
+test shows the two can share PCIe bridge 20.
+
+## Event log (the interface)
+
+`log_dir/events.jsonl`, mode 0644. One JSON object per line, written and fsynced before the service
+moves on; never dropped. Every line has `schema_id: "pancakebatter.transfer.event"`, `schema_version: 1`,
+`event`, `seq` and `at_utc` (UTC, milliseconds, `Z`). Unknown values are `null`. Rows carry codes and
+numbers only: no paths, no free text.
+
+- **seq** restarts at 1 when the service starts; a start is followed by `service_state` (`starting`)
+  and a full resend of every job row.
+- **Rotation** at start, at the first event of a new UTC day, and above 16 MiB: the file is renamed
+  to `events.jsonl.1`, then `service_state` (`rotated`) and a full resend.
+- **`heartbeat`** after 10 s with nothing written.
+
+### `service_state`
+
+On a change, and at least every 30 s. (Free space alone changing is not a change.)
+
+| Field | |
+|---|---|
+| `state` | `starting`, `running`, `rotated`, `stopping` |
+| `backlog` | counts of jobs per non-terminal state |
+| `ticket` | `{valid: true / false / null}`; null when no destination needs Kerberos or klist failed |
+| `dest_free_bytes` | `{dest_class: bytes or null}` |
+| `rig_blocked_by` | the rig gate codes closed right now (see below) |
+
+### `transfer_state_changed`
+
+The full row for one job, keyed by (`recording_id`, `dest_class`), whenever it changes, and at most every
+30 s while bytes move.
+
+| Field | |
+|---|---|
+| `state` | `queued`, `awaiting_approval`, `blocked`, `running`, `verifying`, `completed`, `failed`, `refused` |
+| `kind` | the request's kind |
+| `blocked_by` | list: `hold_file`, `citrus_open`, `citrus_running`, `orange_open`, `recording_active`, `gate_check_failed`, `ticket_invalid`, `insufficient_space`, `dest_unavailable`, `tool_pin_mismatch` |
+| `refused_by` | `bad_request`, `no_destination`, `unknown_destination`, `kind_not_allowed`, `recording_held`, `source_missing`, `duplicate`, or null |
+| `failure_code` | `precheck_failed`, `transfer_failed`, `result_missing`, `verify_failed`, `interrupted`, `internal_error`, or null |
+| `attempt` | starts at 0; +1 each time a copy starts |
+| `requested_at_utc`, `approved_at_utc`, `started_at_utc`, `finished_at_utc` | |
+| `bytes_total` | source size measured before the copy |
+| `bytes_done`, `percent`, `rate_bytes_per_s`, `eta_s` | from rsync's progress output |
+| `stalled`, `stall_count` | decided by the service: no byte progress for 120 s |
+| `verified`, `destination_marker_written` | after the copy |
+| `source_retained` | from rsync_move.sh's result (policy of the profile) |
+| `source_present` | a stat of the source folder after the copy; null if the stat failed |
+| `overlap_now`, `overlap_alarm` | a rig gate closed during the copy; the alarm stays set until the job ends |
+
+## Files
+
+| Path | Owner | |
+|---|---|---|
+| `/etc/pancake-transfer/config.json` | root | the config (`configs/pancake_transfer.example.json`) |
+| `/etc/pancake-transfer/holds.json` | root | `{"holds": [{"hold_id", "dest_classes": [...], "recording_ids": [...] or "all_recordings": true}]}`; unreadable = held |
+| `/var/spool/pancake-transfer/` | transfer group, setgid | requests; `approvals/` for approvals |
+| `/var/lib/pancake-transfer/` | the transfer user | `jobs/` (one JSON per job), `work/` (pre-check and copy logs, result records), `krb5cc` |
+| `/var/log/pancake-transfer/events.jsonl` | the transfer user | the event log |
+| `/opt/pancake-transfer/tool/<citrus commit>/` | root | the pinned copy of Citrus's `rsync_move.sh` and its helpers |
+
+## Kerberos
+
+The service runs as the domain user that can write the share. Its ticket lives in a FILE ccache
+(`/var/lib/pancake-transfer/krb5cc`), renewed by `pancake-transfer-krenew.service` (`krenew -K 60`). A
+person gets a new renewable ticket weekly (`kinit -r 7d` into that ccache). An expired ticket blocks
+jobs with `ticket_invalid`; nothing fails.
+
+## Still to do (not in this branch)
+
+- The installer: user and group, directories, the standing read-only default ACL on `data_root`, the
+  pinned tool copy, the units, and the `--check` mode.
+- Orange: writing the HOLD file and a recording-state file, and refusing START while a transfer runs.
+- Phase 2: automatic approval for some destinations and kinds.

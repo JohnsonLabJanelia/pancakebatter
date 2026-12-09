@@ -1,0 +1,35 @@
+{
+  "spool_dir": "/var/spool/pancake-transfer",
+  "state_dir": "/var/lib/pancake-transfer",
+  "log_dir": "/var/log/pancake-transfer",
+  "data_root": "/mnt/Data2/orange_data/exp/unsorted",
+  "precheck": "/opt/orange/current/share/orange/scripts/check_recording_transfer_source.sh",
+  "transfer_tool": {
+    "dir": "/opt/pancake-transfer/tool/<citrus commit>",
+    "files": {
+      "rsync_move.sh": "<sha256>",
+      "rsync_targets.json": "<sha256>",
+      "transfer_completion_marker.py": "<sha256>",
+      "transfer_result_jsonl.py": "<sha256>"
+    }
+  },
+  "krb5_ccache": "FILE:/var/lib/pancake-transfer/krb5cc",
+  "holds_file": "/etc/pancake-transfer/holds.json",
+  "hold_file": "/run/pancakebatter/hold",
+  "destinations": {
+    "staging": {
+      "alias": "<rsync_targets.json alias of the recording intake>",
+      "dest_dir": "<staging directory on the share>",
+      "free_path": "<staging directory on the share>",
+      "kerberos": true,
+      "kinds": ["fish"]
+    },
+    "palette_scratch": {
+      "alias": "<same alias>",
+      "dest_dir": "<scratch directory on the share>/{scratch_name}",
+      "free_path": "<scratch directory on the share>",
+      "kerberos": true,
+      "kinds": ["fish", "fish_free_gate", "fish_free_test", "calibration", "other"]
+    }
+  }
+}
