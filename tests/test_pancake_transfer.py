@@ -25,6 +25,7 @@ class FakeProc:
 
     def __init__(self, argv, stdout=None, **kw):
         self.argv, self.code, self.out, self.pid = argv, None, stdout.name if stdout else None, None
+        self.env = kw.get("env")
         FakePopen.procs.append(self)
 
     @property
@@ -174,6 +175,22 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(states[0], "awaiting_approval")
         self.assertEqual(states[-2:], ["verifying", "completed"])
         self.assertIn("queued", states)
+
+    def test_the_copy_runs_without_variables_that_would_swap_the_pinned_tool(self):
+        os.environ.update(RSYNC_TARGETS_CONFIG="/tmp/x.json", SEALER_VERSION="3.0.0", RECORDING_TRANSFER_ROOT="/tmp")
+        try:
+            self.submit()
+            self.svc.tick()
+            self.approve()
+            self.svc.tick()
+            FakePopen.procs[0].finish(0)
+            self.svc.tick()
+        finally:
+            for k in ("RSYNC_TARGETS_CONFIG", "SEALER_VERSION", "RECORDING_TRANSFER_ROOT"):
+                os.environ.pop(k, None)
+        env = FakePopen.procs[1].env
+        self.assertFalse(set(pt.TOOL_ENV_OVERRIDES) & set(env))
+        self.assertIn("PATH", env)
 
     def test_event_envelope_seq_and_times(self):
         ev = self.events()

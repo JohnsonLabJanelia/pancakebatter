@@ -72,6 +72,9 @@ FAILURE_CODES = (
 KINDS = ("fish", "fish_free_gate", "fish_free_test", "calibration", "other")
 RECORDING_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 DEST_CLASS = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+# Variables rsync_move.sh and the sealer shim honour that would swap the pinned config or sealer.
+TOOL_ENV_OVERRIDES = ("RSYNC_TARGETS_CONFIG", "SEALER_VERSION", "RECORDING_TRANSFER_ROOT", "PYTHONPATH",
+                      "PYTHONHOME", "PYTHONSTARTUP", "BASH_ENV", "ENV")
 BUILD_FILE = Path(__file__).resolve().with_name("BUILD")   # written by the installer: the pancakebatter commit
 
 
@@ -682,7 +685,8 @@ class Service:
         argv = [str(Path(self.cfg["transfer_tool"]["dir"]) / "rsync_move.sh"), str(src), dest["alias"], dest_dir,
                 "--dest-parent", "--verify", self.cfg["verify"], "--completion-marker", self.cfg["completion_marker"],
                 "--result-jsonl", str(result)]
-        env = dict(os.environ)
+        # The pinned tool and sealer only: nothing in the service's environment may point them elsewhere.
+        env = {k: v for k, v in os.environ.items() if k not in TOOL_ENV_OVERRIDES}
         if self.cfg["krb5_ccache"]:
             env["KRB5CCNAME"] = self.cfg["krb5_ccache"]
         self._launch(key, "transfer", argv, env)

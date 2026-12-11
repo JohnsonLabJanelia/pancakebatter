@@ -1,4 +1,4 @@
-# Rendered by the pancake-transfer installer (@USER@, @GROUP@ are filled in). docs/pancake_transfer.md.
+# Rendered by install_pancake_transfer.sh (@USER@, @GROUP@ are filled in). docs/pancake_transfer.md.
 # Keeps the domain user's FILE ccache renewed. The ticket itself comes from a person: weekly
 #   sudo -u <domain user> env KRB5CCNAME=FILE:/var/lib/pancake-transfer/krb5cc kinit -r 7d <principal>
 [Unit]
@@ -17,3 +17,6 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/pancake-transfer
+
+[Install]
+WantedBy=multi-user.target

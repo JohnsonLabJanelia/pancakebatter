@@ -4,7 +4,7 @@
 data disk to the lab share (staging, where Palette's intake picks them up, or a scratch folder), one at a
 time, and only while the rig is idle. It replaces running Citrus's `transfer_as_domain_user.sh` by hand.
 
-**Status: phase 1, not installed.** Every job waits for a person to approve it.
+**Status: phase 1, not installed; the installer is in this branch.** Every job waits for a person to approve it.
 
 ## How it works
 
@@ -124,7 +124,12 @@ The full row for one job, keyed by (`recording_id`, `dest_class`), whenever it c
 | `/var/spool/pancake-transfer/` | transfer group, setgid | requests; `approvals/` for approvals |
 | `/var/lib/pancake-transfer/` | the transfer user | `jobs/` (one JSON per job), `work/` (pre-check and copy logs, result records), `krb5cc` |
 | `/var/log/pancake-transfer/events.jsonl` | the transfer user | the event log |
-| `/opt/pancake-transfer/tool/<citrus commit>/` | root | the pinned copy of Citrus's `rsync_move.sh`, its helpers and the sealer shims |
+| `/opt/pancake-transfer/tool/<citrus commit>/` | root | the pinned copy of Citrus's `rsync_move.sh`, its helpers and the sealer shims, plus `TOOL.json` |
+| `/opt/pancake-transfer/<pancakebatter commit>/` | root | `pancake_transfer.py`, this doc, `BUILD` (the commit) and `INSTALLED.json` (sha256s) |
+| `/etc/pancake-transfer/INSTALL.json` | root | what the installer did: build, Citrus commit, user, group, members, CPU affinity |
+
+Installed directories are never changed in place: a new pancakebatter or Citrus commit installs next to
+the old one, and `check` reports any file that no longer matches.
 
 ## Kerberos
 
@@ -133,9 +138,47 @@ The service runs as the domain user that can write the share. Its ticket lives i
 person gets a new renewable ticket weekly (`kinit -r 7d` into that ccache). An expired ticket blocks
 jobs with `ticket_invalid`; nothing fails.
 
+## Install
+
+`install_pancake_transfer.sh` (logic in `pancake_transfer_install.py`). It needs a person with sudo; it is
+not routed through the passwordless admin helper.
+
+1. Fill in a copy of `configs/pancake_transfer.example.json`: the destinations, and `transfer_tool.dir`
+   and the sha256 pins for the Citrus commit to pin. The installer refuses a config that still has a
+   `<...>` placeholder or whose `spool_dir`, `state_dir`, `log_dir` or `krb5_ccache` differ from the paths
+   the unit fixes.
+2. `sudo ./install_pancake_transfer.sh install --user <domain user> --config <file> --citrus-repo <Citrus
+   checkout> --citrus-commit <sha> [--member <submitter> ...]`. It checks everything first and changes
+   nothing if a check fails. Then it:
+   - copies the service code from this checkout's HEAD (the files must be committed) to
+     `/opt/pancake-transfer/<commit>/`;
+   - copies Citrus's tool files from that Citrus commit with `git show`, so the copy has that commit's
+     bytes, not the working tree's, and they must match the config's pins;
+   - creates the transfer group (default `pancake-transfer`) with the service user and each member;
+   - creates the directories and an empty holds list;
+   - runs `setfacl -R -m u:<user>:rX,d:u:<user>:rX` on `data_root`, so the service user can read every
+     recording now and every one written later, and nothing else;
+   - renders both units and runs `daemon-reload`.
+
+   **Nothing is enabled or started.** The recursive ACL changes metadata on every recording file, so run
+   the install between recordings (no HOLD).
+3. `./install_pancake_transfer.sh check` (anyone, read-only): the config, the installed files' sha256s, the
+   tool pins, group membership, each directory's owner and mode, the ACL, the units against their
+   templates, `krenew`, Orange's pre-check, and the sealer install.
+4. The ticket: `sudo -u <domain user> env KRB5CCNAME=FILE:/var/lib/pancake-transfer/krb5cc kinit -r 7d
+   <principal>`.
+5. `sudo systemctl enable --now pancake-transfer-krenew.service pancake-transfer.service`.
+
+`uninstall` disables and removes the two units only. Files, state, the log and the ACL stay; remove the
+ACL with `setfacl -R -x u:<user>,d:u:<user> <data_root>`.
+
+`rsync_move.sh` imports Citrus's `host_config.py` only to find a source folder when the destination alias
+has no `source_dir`. The service always passes the source folder, so that file is not part of the pinned
+copy. The service also clears `RSYNC_TARGETS_CONFIG`, `SEALER_VERSION`, `RECORDING_TRANSFER_ROOT` and the
+Python and shell startup variables before running the copy, so only the pinned files and the shim's
+default sealer (3.3.0, checked against its wheel sha256) run.
+
 ## Still to do (not in this branch)
 
-- The installer: user and group, directories, the standing read-only default ACL on `data_root`, the
-  pinned tool copy, the units, and the `--check` mode.
 - Orange: writing the HOLD file and a recording-state file, and refusing START while a transfer runs.
 - Phase 2: automatic approval for some destinations and kinds.

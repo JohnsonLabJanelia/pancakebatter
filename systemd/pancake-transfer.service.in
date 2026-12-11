@@ -1,4 +1,4 @@
-# Rendered by the pancake-transfer installer (@INSTALL_DIR@, @USER@, @GROUP@, @CPUAFFINITY@ are filled in).
+# Rendered by install_pancake_transfer.sh (@INSTALL_DIR@, @USER@, @GROUP@, @CPUAFFINITY@ are filled in).
 # docs/pancake_transfer.md. Phase 1: every job waits for `pancake_transfer.py approve`.
 [Unit]
 Description=pancake-transfer: copy recordings to staging/scratch between recordings (pancakebatter)
@@ -34,3 +34,6 @@ ProtectSystem=full
 ProtectHome=yes
 NoNewPrivileges=yes
 ReadWritePaths=/var/lib/pancake-transfer /var/log/pancake-transfer /var/spool/pancake-transfer
+
+[Install]
+WantedBy=multi-user.target
