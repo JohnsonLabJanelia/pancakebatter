@@ -323,7 +323,8 @@ def install(args: argparse.Namespace, host: Host) -> list[str]:
         host.run(["groupadd", "--system", args.group])
         members = []
         lines.append(f"group: created {args.group}")
-    for m in dict.fromkeys([args.user, *args.member]):
+    invoker = os.environ.get("SUDO_USER")
+    for m in dict.fromkeys([args.user, *args.member, *([invoker] if invoker and invoker != "root" else [])]):
         if m not in members:
             host.run(["gpasswd", "-a", m, args.group])
             lines.append(f"group: added {m} to {args.group}")
@@ -348,7 +349,7 @@ def install(args: argparse.Namespace, host: Host) -> list[str]:
         write_file(host, host.p(f"{UNIT_DIR}/{name}"), text.encode(), 0o644)
     write_file(host, host.p(f"{ETC}/INSTALL.json"), (json.dumps(
         {"build": build, "citrus_commit": citrus_commit, "user": args.user, "group": args.group,
-         "members": sorted(set(args.member)), "cpu_affinity": affinity, "installed_at_utc": utc_now()},
+         "members": sorted(set(args.member) | ({invoker} if invoker and invoker != "root" else set())), "cpu_affinity": affinity, "installed_at_utc": utc_now()},
         indent=2, sort_keys=True) + "\n").encode(), 0o644)
     host.run(["systemctl", "daemon-reload"])
     lines.append("units: pancake-transfer.service, pancake-transfer-krenew.service (not enabled, not started)")
@@ -404,10 +405,14 @@ def check(host: Host) -> list[tuple[bool, str]]:
               (ETC, ("root", "root"), 0o755)]
     for path, own, mode in expect:
         p = host.p(path)
-        if not p.is_dir():
-            add(False, f"{path}: missing")
+        try:
+            if not p.is_dir():
+                add(False, f"{path}: missing")
+                continue
+            got_own, got_mode = host.owner(p), stat.S_IMODE(host.stat(p).st_mode)
+        except PermissionError:
+            add(False, f"{path}: can't stat it (run check as a {group} member or with sudo)")
             continue
-        got_own, got_mode = host.owner(p), stat.S_IMODE(host.stat(p).st_mode)
         add(got_own == own and got_mode == mode,
             f"{path} {own[0]}:{own[1]} {mode:o}" + ("" if (got_own, got_mode) == (own, mode)
                                                      else f" (is {got_own[0]}:{got_own[1]} {got_mode:o})"))
@@ -443,7 +448,8 @@ def main(argv: list[str] | None = None, host: Host | None = None) -> int:
     i = sub.add_parser("install")
     i.add_argument("--user", required=True, help="the domain user that writes the share")
     i.add_argument("--group", default="pancake-transfer")
-    i.add_argument("--member", action="append", default=[], help="may submit and approve (repeatable)")
+    i.add_argument("--member", action="append", default=[],
+                   help="may submit and approve (repeatable); the sudo user is always added")
     i.add_argument("--config", required=True)
     i.add_argument("--citrus-repo", required=True)
     i.add_argument("--citrus-commit", required=True)

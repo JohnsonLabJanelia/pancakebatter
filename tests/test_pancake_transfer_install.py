@@ -210,6 +210,33 @@ class InstallTests(unittest.TestCase):
         (self.pb / "pancake_transfer.py").write_text("# local edit\n")
         self.refused("uncommitted")
 
+    def test_the_sudo_user_joins_the_group(self):
+        os.environ["SUDO_USER"] = "jeremy"
+        try:
+            pti.install(self.args(member=[]), self.host)
+        finally:
+            del os.environ["SUDO_USER"]
+        self.assertEqual(sorted(self.host.groups["pancake-transfer"]), ["jeremy", "svc"])
+        inst = json.loads((self.root / "etc/pancake-transfer/INSTALL.json").read_text())
+        self.assertEqual(inst["members"], ["jeremy"])
+
+    def test_check_reports_an_unreadable_directory_instead_of_crashing(self):
+        pti.install(self.args(), self.host)
+        approvals = self.root / "var/spool/pancake-transfer/approvals"
+        real = pti.Path.is_dir
+
+        def is_dir(p):
+            if p == approvals:
+                raise PermissionError(13, "Permission denied")
+            return real(p)
+        pti.Path.is_dir = is_dir
+        try:
+            bad = [t for ok, t in pti.check(self.host) if not ok]
+        finally:
+            pti.Path.is_dir = real
+        self.assertEqual(len(bad), 1)
+        self.assertIn("can't stat", bad[0])
+
     def test_check_without_an_install(self):
         res = pti.check(self.host)
         self.assertEqual(len(res), 1)
