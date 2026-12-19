@@ -1,0 +1,17 @@
+# Rendered by install_clockwatch_spells.sh (@REPO@, @BINARY@, @LOGDIR@, @REF@, @CPUS@, @AFFINITY@ are filled in).
+# A user unit (Jeremy has Linger=yes, so it starts at boot without a login).
+[Unit]
+Description=Per-CPU clock-fault spell recorder (pancakebatter clockwatch_spells)
+Documentation=file://@REPO@/docs/time_and_clocks.md
+
+[Service]
+Type=simple
+ExecStart=@BINARY@ @LOGDIR@ @REF@ @CPUS@
+Restart=always
+RestartSec=5
+# About 0.2% of one CPU, never on an isolated CPU (the binary also refuses any CPU outside this set).
+Nice=19
+CPUAffinity=@AFFINITY@
+
+[Install]
+WantedBy=default.target

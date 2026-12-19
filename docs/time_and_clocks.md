@@ -191,6 +191,12 @@ pancakebatter):**
   `clock_steps` and `uptime` checks mail on a fault or long uptime, `--preflight` refuses a
   recording after a fault in the last minute or at 32 days up, and each boot's kernel messages
   are saved. See [`rig_health_monitor.md`](rig_health_monitor.md#per-cpu-clock-sampler-clock-watch).
+- **The per-CPU spell record is kept too.** `clock-watch.service` checks every CPU only while
+  a probe CPU is bad. The user unit `clockwatch-spells.service`
+  (`install_clockwatch_spells.sh`, no sudo, starts at boot via linger) checks every non-isolated
+  CPU each second. It logs each CPU's state changes, which give the start and end of every
+  spell, to `~/.local/state/pancakebatter/clockwatch/clockwatch-YYYYMMDD.log`, one file per
+  UTC day. That record showed all 16 CPUs of one chiplet switching together on 2026-12-15.
 - Evidence and probes (clockwatch, clkprobe, tsc3/tsc4) are in
   `/home/jeremy/stimulus-display-tests-2026-11-10/clock-fault/`.
 
